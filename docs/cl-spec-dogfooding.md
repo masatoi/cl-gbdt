@@ -21,8 +21,10 @@ to run a function's contract and its directly registered Properties.
 The CI fetch script pins [cl-spec `2703216`](https://github.com/masatoi/cl-spec/commit/27032164088e53a9d13f37bd208425b77bd4f1f5).
 The development prompts were synchronized with [cl-mcp `ade6d44`](https://github.com/cl-ai-project/cl-mcp/commit/ade6d4463ef36329cc4d35ab07cb121f46b3503d).
 The six contracts and nine Properties each passed 200 trials at seed 42. The contracts
-rejected zero inputs. The case counts were 99/101 for `contrib-shape`, 94/106 for
+rejected zero inputs. The initial case counts were 99/101 for `contrib-shape`, 94/106 for
 `normalize-parameters`, and 118/82 for `objective-single-float`, in declaration order.
+After its generator added exact values and midpoint examples, `objective-single-float`
+passed 122 `:real` and 78 `:not-real` calls at the same seed.
 The generated runs reported `input-coverage-unmeasured`. The Property checks also reported
 `rejection-counts-unmeasured`. For `normalize-parameters` and `training-report-from-history`,
 the function-only calls also reported `properties-not-run` and the Properties-only calls
