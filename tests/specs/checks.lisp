@@ -92,6 +92,15 @@
         (ok (eql +property-trials+ (cl-spec:property-result-trials result))
             (format nil "~S ran ~S trials" name (cl-spec:property-result-trials result)))))))
 
+(deftest printer-property-runs-with-a-truncated-repl-printer
+  (let ((result
+          (let ((*print-length* 1))
+            (cl-spec:run-property
+             'cl-gbdt/specs/parameters:normalize-parameters-ignores-the-caller-s-printer
+             :profile :normal :seed +seed+))))
+    (ok (eq :passed (cl-spec:property-result-status result)))
+    (ok (= +property-trials+ (cl-spec:property-result-trials result)))))
+
 (deftest series-values-can-be-sampled-directly
   (let* ((spec 'cl-gbdt/specs/training-report:series-values)
          (samples (cl-spec:sample spec :count 20 :seed +seed+)))

@@ -63,11 +63,9 @@ them. Restated, not imported -- see this file's header.")
   "True when VALUE is not a real, or is a real no larger in magnitude than
 `most-positive-single-float'.
 
-That is the portable guarantee `objective-single-float''s own docstring states. A real beyond
-it has no single-float to become, and what `coerce' then does depends on the floating-point
-traps in force -- `floating-point-overflow' where SBCL enables the trap (x86-64), an infinity
-where it does not (aarch64, and inside `train''s own masked foreign call) -- so the contract,
-like the docstring, promises nothing there."
+Outside the range the target uses the ordinary coercion. A value just past an endpoint
+can round to that endpoint. If the conversion overflows, its outcome depends on the caller's
+rounding mode and floating-point traps."
   (or (not (realp value))
       (and (not (and (floatp value) (sb-ext:float-nan-p value)))
            (<= most-negative-single-float value most-positive-single-float))))
