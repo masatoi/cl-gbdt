@@ -147,12 +147,15 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
                          (list (* -1/4 (rational least-positive-single-float))
                                -0f0 (- least-positive-single-float))
                          (list least-positive-single-float least-positive-single-float 0f0)
+                         (list -0d0 -0f0 0f0)
+                         (list (- (expt 2 -151)) -0f0 0f0)
+                         (list 0 0f0 -0f0)
                          (list 0 0f0 least-positive-single-float)))
     (destructuring-bind (input nearest neighbor) example
       (ok (eql nearest (cl-gbdt/src/config/objective:objective-single-float input)))
       (ok (cl-gbdt/specs/objective::within-single-rounding-p nearest input))
       (ok (not (cl-gbdt/specs/objective::within-single-rounding-p neighbor input))
-          (format nil "~S is farther from ~S than ~S" neighbor input nearest)))))
+          (format nil "~S must round to ~S, got ~S" input nearest neighbor)))))
 
 (deftest ratio-parameter-domain-follows-the-double-float-range
   (let ((name 'cl-gbdt/src/parameters:normalize-parameters)

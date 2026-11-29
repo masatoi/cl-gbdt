@@ -44,7 +44,7 @@ them. Restated, not imported -- see this file's header.")
           :test #'string=))
 
 (defun within-single-rounding-p (result value)
-  "True when RESULT is a nearest single-float to VALUE, including at subnormal spacing."
+  "True when RESULT is the signed, nearest-even binary32 rounding of finite VALUE."
   (let ((difference (- (rational value) (rational result)))
         (spacing (rational least-positive-single-float)))
     (unless (zerop result)
@@ -55,9 +55,12 @@ them. Restated, not imported -- see this file's header.")
                      (= mantissa (expt radix (1- (float-digits result)))))
             (decf exponent))
           (setf spacing (max spacing (expt radix exponent))))))
-    (let ((twice-distance (* 2 (abs difference))))
-      (or (< twice-distance spacing)
-          (and (= twice-distance spacing) (evenp (sb-kernel:single-float-bits result)))))))
+    (let ((twice-distance (* 2 (abs difference)))
+          (sign (if (floatp value) (float-sign value) (if (minusp value) -1 1))))
+      ;; Exact distances alone cannot distinguish positive and negative zero.
+      (and (= (float-sign result) sign)
+           (or (< twice-distance spacing)
+               (and (= twice-distance spacing) (evenp (sb-kernel:single-float-bits result))))))))
 
 (defun single-rounding-case (value)
   "Classify an objective element by the binary32 result required of it."
