@@ -101,9 +101,11 @@
         (progn
           (sb-int:set-floating-point-modes :traps '(:invalid) :current-exceptions nil
                                            :accrued-exceptions nil)
-          (dolist (nan (list (sb-kernel:make-double-float #x7ff80000 0)
-                             (sb-kernel:make-double-float #x7ff00000 1)))
-            (ok (sb-ext:float-nan-p (objective-single-float nan)))))
+          ;; Build each NaN at run time. SBCL can try to order NaN constants
+          ;; while inferring the type of a list containing both of them.
+          (dolist (high-word '(#x7ff80000 #x7ff00000))
+            (let ((nan (sb-kernel:make-double-float high-word 1)))
+              (ok (sb-ext:float-nan-p (objective-single-float nan))))))
       (apply #'sb-int:set-floating-point-modes saved))))
 
 (deftest objective-single-float-refuses-an-element-that-is-not-a-real
