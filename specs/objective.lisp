@@ -1,9 +1,7 @@
 ;;;; objective.lisp --- Executable contracts for `train''s custom-objective helpers.
 ;;;;
-;;;; `objective-single-float' has two outcomes, a `single-float' for a real and
-;;;; `unsupported-element-type' for anything else, stated as two exclusive cases over any
-;;;; object -- save a real beyond single-float range, whose outcome depends on the ambient
-;;;; floating-point traps (see `within-single-range-p').
+;;;; `objective-single-float' converts reals to binary32 and signals `unsupported-element-type'
+;;;; for other inputs. Its cases distinguish finite results, signed infinity and NaN.
 ;;;;
 ;;;; `objective-parameters' is where the enumerated-not-prefix-matched rule lives: `app' is a
 ;;;; LightGBM alias for `objective' and `apps' is not. The alias list below is restated from
@@ -57,21 +55,21 @@ them. Restated, not imported -- see this file's header.")
                      (= mantissa (expt radix (1- (float-digits result)))))
             (decf exponent))
           (setf spacing (max spacing (expt radix exponent))))))
-    (<= (* 2 (abs difference)) spacing)))
+    (let ((twice-distance (* 2 (abs difference))))
+      (or (< twice-distance spacing)
+          (and (= twice-distance spacing) (evenp (sb-kernel:single-float-bits result)))))))
 
-(defun within-single-range-p (value)
-  "True when VALUE is not a real, or is a real no larger in magnitude than
-`most-positive-single-float'.
-
-Outside the range the target uses the ordinary coercion. A value just past an endpoint
-can round to that endpoint. If the conversion overflows, its outcome depends on the caller's
-rounding mode and floating-point traps."
-  (or (not (realp value))
-      (and (not (and (floatp value) (sb-ext:float-nan-p value)))
-           (<= most-negative-single-float value most-positive-single-float))))
+(defun single-rounding-case (value)
+  "Classify an objective element by the binary32 result required of it."
+  (cond ((not (realp value)) :not-real)
+        ((and (floatp value) (sb-ext:float-nan-p value)) :nan)
+        ;; The last finite value is 2^128 - 2^104. Exactly half a step above it,
+        ;; ties-to-even carries into exponent 128. Infinities also satisfy this bound.
+        ((>= (abs value) (- (ash 1 128) (ash 1 103))) :infinity)
+        (t :finite)))
 
 (defgenerator objective-single-float-arguments ()
-  (list (case (random 13)
+  (list (case (random 17)
           (0 (- (random 2000001) 1000000))
           ((1 2) (draw-finite-double))
           (3 (- (random 2000.0) 1000.0))
@@ -87,23 +85,35 @@ rounding mode and floating-point traps."
           (10 #\x)
           (11 (list (random 10)))
           ;; Exact values and both sides of the binary32 midpoint above one.
-          (t (nth (random 4) (list 1 least-positive-single-float
-                                   (+ 1 1/33554432) (+ 1 3/33554432)))))))
+          (12 (nth (random 4) (list 1 least-positive-single-float
+                                    (+ 1 1/33554432) (+ 1 3/33554432))))
+          (13 (let ((midpoint (+ (rational most-positive-single-float) (ash 1 103))))
+                (* (if (zerop (random 2)) -1 1) (+ midpoint (/ (1- (random 3)) 3)))))
+          (14 (if (zerop (random 2)) 1d100 -1d100))
+          (15 (if (zerop (random 2)) sb-ext:double-float-positive-infinity
+                  sb-ext:double-float-negative-infinity))
+          (t (sb-kernel:make-double-float #x7ff80000 0)))))
 
 (defspec-function objective-single-float
-  "A real within single-float range becomes the nearest single-float; anything that is not a
-real is refused."
-  ;; Any object at all. The generator samples every branch, both ends of the single-float
-  ;; range included; that bounds what is tried, not what is promised.
+  "Round reals to binary32, including signed overflow and IEEE special values."
   (:args (value t))
   (:args-generator objective-single-float-arguments)
-  (:pre (within-single-range-p value))
   (:cases
-   (:real
-    (:when (realp value))
+   (:finite
+    (:when (eq :finite (single-rounding-case value)))
     (:returns single-float)
-    (:post (and (within-single-range-p result)
+    (:post (and (not (sb-ext:float-nan-p result))
+                (not (sb-ext:float-infinity-p result))
                 (within-single-rounding-p result value))))
+   (:infinity
+    (:when (eq :infinity (single-rounding-case value)))
+    (:returns single-float)
+    (:post (eql result (if (minusp value) sb-ext:single-float-negative-infinity
+                           sb-ext:single-float-positive-infinity))))
+   (:nan
+    (:when (eq :nan (single-rounding-case value)))
+    (:returns single-float)
+    (:post (sb-ext:float-nan-p result)))
    (:not-real
     (:when (not (realp value)))
     (:signals (type unsupported-element-type)))))

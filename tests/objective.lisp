@@ -51,17 +51,10 @@
   (ok (eql 2.0f0 (objective-single-float 2)))
   (ok (typep (objective-single-float 0) 'single-float)))
 
-(deftest objective-rounding-is-independent-of-the-callers-float-controls
-  (let* ((saved (sb-int:get-floating-point-modes))
-         (above-midpoint 33554435/33554432)
-         (small (* 3/4 (rational least-positive-single-float)))
-         (inputs (list (float above-midpoint 1d0) (- (float above-midpoint 1d0))
-                       above-midpoint 33554435 (float small 1d0) small
-                       least-positive-double-float -0d0))
-         (expected (list 1.0000001f0 -1.0000001f0 1.0000001f0 33554436f0
-                         least-positive-single-float least-positive-single-float 0f0 -0f0)))
+(defun check-objective-rounding-modes (inputs expected)
+  (let ((saved (sb-int:get-floating-point-modes)))
     (dolist (mode '(:nearest :zero :negative-infinity :positive-infinity))
-      (dolist (traps '(nil (:underflow :inexact)))
+      (dolist (traps '(nil (:overflow) (:underflow :inexact) (:overflow :underflow :inexact)))
         (let ((actual
                 (unwind-protect
                     (progn
@@ -75,6 +68,43 @@
                   (apply #'sb-int:set-floating-point-modes saved))))
           (ok (equal expected actual)
               (format nil "nearest values under ~S with traps ~S" mode traps)))))))
+
+(deftest objective-rounding-is-independent-of-the-callers-float-controls
+  (let ((above-midpoint 33554435/33554432)
+        (small (* 3/4 (rational least-positive-single-float))))
+    (check-objective-rounding-modes
+     (list (float above-midpoint 1d0) (- (float above-midpoint 1d0))
+           above-midpoint 33554435 (float small 1d0) small least-positive-double-float -0d0)
+     (list 1.0000001f0 -1.0000001f0 1.0000001f0 33554436f0
+           least-positive-single-float least-positive-single-float 0f0 -0f0))))
+
+(deftest objective-overflow-rounds-at-the-binary32-midpoint
+  (let* ((limit (rational most-positive-single-float))
+         ;; Half a binary32 step above its largest value. Binary64 has a step of 2^75 here.
+         (midpoint (+ limit (ash 1 103)))
+         (finite (list limit (1+ limit) (- midpoint 1/3) (float (- midpoint (ash 1 75)) 1d0)))
+         (overflow (list midpoint (float midpoint 1d0) (+ midpoint 1/3)
+                         (float (+ midpoint (ash 1 75)) 1d0) (ash 1 128) 1d100
+                         (/ (ash 1 1000) 3) most-positive-double-float)))
+    (dolist (negativep '(nil t))
+      (check-objective-rounding-modes
+       (mapcar (if negativep #'- #'identity) (append finite overflow))
+       (append (make-list (length finite) :initial-element
+                          (if negativep most-negative-single-float most-positive-single-float))
+               (make-list (length overflow) :initial-element
+                          (if negativep sb-ext:single-float-negative-infinity
+                              sb-ext:single-float-positive-infinity)))))))
+
+(deftest objective-conversion-preserves-nans-with-invalid-trapped
+  (let ((saved (sb-int:get-floating-point-modes)))
+    (unwind-protect
+        (progn
+          (sb-int:set-floating-point-modes :traps '(:invalid) :current-exceptions nil
+                                           :accrued-exceptions nil)
+          (dolist (nan (list (sb-kernel:make-double-float #x7ff80000 0)
+                             (sb-kernel:make-double-float #x7ff00000 1)))
+            (ok (sb-ext:float-nan-p (objective-single-float nan)))))
+      (apply #'sb-int:set-floating-point-modes saved))))
 
 (deftest objective-single-float-refuses-an-element-that-is-not-a-real
   ;; A general array can hold anything, so this is the failure a caller reaches by returning

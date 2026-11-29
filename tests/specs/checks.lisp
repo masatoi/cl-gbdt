@@ -135,6 +135,8 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
   ;; that gap put the exact input on opposite sides of the midpoint.
   (dolist (example (list (list 1 1f0 0.99999994f0)
                          (list (+ 1 1/33554432) 1f0 1.0000001f0)
+                         (list (+ 1 1/16777216) 1f0 1.0000001f0)
+                         (list (+ 1 3/16777216) 1.0000002f0 1.0000001f0)
                          (list (+ 1 3/33554432) 1.0000001f0 1f0)
                          (list (- (+ 1 3/33554432)) -1.0000001f0 -1f0)
                          ;; These two inputs become the same double-float.
@@ -183,15 +185,6 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
                        'cl-gbdt/src/training-report:make-training-series
                        (list :index 0 :metric "l2"
                              :values (make-array 1 :adjustable t :initial-element 1d0)))
-                 (list "a real beyond single-float range, whose outcome is trap-dependent"
-                       'cl-gbdt/src/config/objective:objective-single-float
-                       (list 1d100))
-                 (list "positive infinity is outside the single-float conversion guarantee"
-                       'cl-gbdt/src/config/objective:objective-single-float
-                       (list sb-ext:double-float-positive-infinity))
-                 (list "negative infinity is outside the single-float conversion guarantee"
-                       'cl-gbdt/src/config/objective:objective-single-float
-                       (list sb-ext:double-float-negative-infinity))
                  (list "a history naming a dataset its names do not reach"
                        'cl-gbdt/src/training/history:training-report-from-history
                        (list (list (list (list 4 (copy-seq "l2") 1d0)))
@@ -235,6 +228,15 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
                  (list "a subnormal single"
                        'cl-gbdt/src/config/objective:objective-single-float
                        (list 1d-40))
+                 (list "a real that overflows binary32"
+                       'cl-gbdt/src/config/objective:objective-single-float
+                       (list 1d100))
+                 (list "positive infinity"
+                       'cl-gbdt/src/config/objective:objective-single-float
+                       (list sb-ext:double-float-positive-infinity))
+                 (list "negative infinity"
+                       'cl-gbdt/src/config/objective:objective-single-float
+                       (list sb-ext:double-float-negative-infinity))
                  (list "a series at a large index"
                        'cl-gbdt/src/training-report:make-training-series
                        (list :index 100000 :metric "l2" :values (vector 1d0 nil)))
