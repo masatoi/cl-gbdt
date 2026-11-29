@@ -67,20 +67,25 @@ for. A separate scan here would double a per-iteration cost purely for diagnosti
   "Encode the rounded magnitude UNITS * 2^EXPONENT and its sign in binary32."
   ;; At 2^-149 the units are the magnitude bits, including the first normal
   ;; numbers. Each larger unit exponent increments the exponent field at bit 23.
+  ;; Rounding the top bin can carry into #x7f800000, the encoding of infinity.
   (let ((bits (+ units (ash (+ exponent 149) 23))))
     (sb-kernel:make-single-float (if negativep (- bits #x80000000) bits))))
+
+(defun %single-infinity (negativep)
+  (if negativep sb-ext:single-float-negative-infinity sb-ext:single-float-positive-infinity))
 
 (defun %double-to-single-float (value)
   "Round the exact binary64 significand to the nearest binary32 unit."
   (declare (type double-float value))
   (when (or (sb-ext:float-nan-p value) (sb-ext:float-infinity-p value))
-    (return-from %double-to-single-float (coerce value 'single-float)))
+    ;; Narrowing a signaling NaN quiets it under the same mask used by train.
+    (return-from %double-to-single-float
+      (sb-int:with-float-traps-masked (:invalid) (coerce value 'single-float))))
   (multiple-value-bind (mantissa exponent sign) (integer-decode-float value)
     (let ((leading-exponent (1- (+ exponent (integer-length mantissa)))))
       (cond ((or (zerop mantissa) (< leading-exponent -150))
              (if (minusp sign) -0f0 0f0))
-            ((and (>= leading-exponent 127) (> (abs value) most-positive-single-float))
-             (coerce value 'single-float))
+            ((> leading-exponent 127) (%single-infinity (minusp sign)))
             (t
              (let* ((step (max -149 (- leading-exponent (1- (float-digits 1f0)))))
                     (units (round mantissa (ash 1 (- step exponent)))))
@@ -89,9 +94,10 @@ for. A separate scan here would double a per-iteration cost purely for diagnosti
 (defun %rational-to-single-float (value)
   "Round the rational VALUE directly to binary32, including subnormal values."
   (let ((magnitude (abs value)))
-    (when (or (typep value '(integer -16777216 16777216))
-              (> magnitude (rational most-positive-single-float)))
+    (when (typep value '(integer -16777216 16777216))
       (return-from %rational-to-single-float (coerce value 'single-float)))
+    (when (>= magnitude (ash 1 128))
+      (return-from %rational-to-single-float (%single-infinity (minusp value))))
     ;; Subnormals all have the spacing of the smallest normal number.
     (let* ((normal-magnitude (max magnitude (rational least-positive-normalized-single-float)))
            (exponent (- (integer-length (numerator normal-magnitude))
@@ -106,11 +112,10 @@ for. A separate scan here would double a per-iteration cost purely for diagnosti
   "Return VALUE as a `single-float', signalling `unsupported-element-type' unless it is a
 real.
 
-A real no larger in magnitude than `most-positive-single-float' becomes the nearest
-single-float, subnormals included. Rounding uses the exact value and is independent of
-the caller's rounding mode and trap settings. Beyond that range the usual coercion applies.
-A value just beyond an endpoint can still round to it. If the conversion overflows, SBCL
-follows the current rounding mode and floating-point traps.
+Finite reals round to nearest, ties to even, independently of the caller's rounding mode
+and traps. A magnitude just above the largest finite single-float still rounds to that
+endpoint. At the midpoint to 2^128 and beyond, conversion returns the signed infinity.
+An infinite input keeps its sign and a NaN produces a single-float NaN.
 
 Both backends write the caller's gradient and Hessian into a `const float*' buffer one
 element at a time, coercing as they go -- see `cl-gbdt/src/lightgbm/native''s

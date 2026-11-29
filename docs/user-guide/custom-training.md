@@ -138,6 +138,12 @@ with the same value in `unsupported-element-type-given`, that a `csr-matrix` hol
 value already signals from `make-csr-matrix`. Nothing scans either array a second time to say
 so; the check rides along with the coercion that was happening anyway.
 
+Both backends round each finite gradient or Hessian element to the nearest single-float,
+with ties to even. Values just beyond the finite range can still round to its endpoint.
+At a magnitude of `2^128 - 2^103` or greater, conversion yields infinity with the input's
+sign, even when the caller traps overflow or selects another rounding mode. An infinite
+input keeps its sign, and a NaN produces a single-float NaN.
+
 The two libraries want that `(ROWS GROUPS)` array flattened into their C buffers in opposite
 orders -- LightGBM **group-major** (row I of group K at `(+ (* K ROWS) I)`), XGBoost
 **row-major** (row I of group K at `(+ (* I GROUPS) K)`, what an `__array_interface__` of shape

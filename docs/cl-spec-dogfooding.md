@@ -48,6 +48,10 @@ explicit `:shrink` clause. The six generators in this bundle supply no shrinker.
 backend also validates independently generated Property arguments before calling the body.
 All nine Properties passed that validation.
 
+The subsequent fix for [issue #48](https://github.com/masatoi/cl-gbdt/issues/48) widened
+the objective conversion contract to every real. It now checks finite rounding, signed
+overflow and infinity, NaNs, and the condition for a non-real element as four separate cases.
+
 ## September 2026 baseline
 
 The rest of this log records the original measurements with cl-spec
