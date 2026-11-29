@@ -77,3 +77,9 @@
         (ok (equal '(("boosting" . "GBDT"))
                    (cl-gbdt:normalize-parameters '(:boosting :gbdt)))
             (format nil "under *print-case* ~S" print-case))))))
+
+(deftest normalize-parameters-prints-metric-lists-with-stable-symbol-case
+  (dolist (print-case '(:upcase :downcase :capitalize))
+    (let ((*print-case* print-case))
+      (ok (equal '(("metric" . "(AUC L2)"))
+                 (cl-gbdt:normalize-parameters '(:metric (:auc :l2))))))))

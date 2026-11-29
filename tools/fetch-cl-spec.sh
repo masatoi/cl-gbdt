@@ -15,7 +15,7 @@
 # (git rev-parse HEAD fails) is an error, not silently accepted as "present".
 set -eu
 
-CL_SPEC_REF="${CL_SPEC_REF:-08d3adaf912b614537ca32cf5a9451fe0b807337}"
+CL_SPEC_REF="${CL_SPEC_REF:-27032164088e53a9d13f37bd208425b77bd4f1f5}"
 dest="${CL_SPEC_DIR:-$HOME/.roswell/local-projects/masatoi/cl-spec}"
 
 if [ -e "$dest" ]; then

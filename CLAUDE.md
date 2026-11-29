@@ -59,7 +59,7 @@ command lines for the gates, where the exact command is the point.
 
 ### How those prompts apply here
 
-Both prompts were imported verbatim from the `cl-mcp` project and describe *its*
+The three prompts were imported from the `cl-mcp` project and describe *its*
 environment, not this one. Where they conflict with this file, **this file wins**:
 
 - **cl-mcp tools come from a server that can be down**, where the prompt assumes they are
@@ -71,6 +71,9 @@ environment, not this one. Where they conflict with this file, **this file wins*
   back to.
 - **The test framework is rove**, matching the prompt's assumption, so `run-tests` and
   `(rove:run-test ...)` work as described.
+- **Spec declarations import from `cl-spec/definitions`.** The executable bundle in
+  `cl-gbdt.asd` depends on the public `cl-spec/check-it` system. Use the examples in
+  [CONTRIBUTING.md](CONTRIBUTING.md#running-the-executable-specifications) for this project.
 - **FFI is expected.** LightGBM and XGBoost are C libraries; `common-lisp-expert.md`'s
   portable-CL guidance yields to whatever CFFI needs (raw pointers, foreign arrays,
   manual lifetime management). Wrap unsafe foreign calls, don't avoid them.
@@ -94,7 +97,7 @@ across 23 test files that need no shared library at all (layer 1).
 Function Specs and Properties about the pure helpers (`normalize-parameters`,
 `contrib-shape`, the custom-objective helpers) and the training report
 (`training-report-from-history` and the two report constructors, via `object-of`).
-`cl-gbdt/specs` registers them with cl-spec core alone; `cl-gbdt/tests/specs` runs every one
+`cl-gbdt/specs` registers them with `cl-spec/definitions`. `cl-gbdt/tests/specs` runs every one
 at seed 42 and is a CI gate. Nothing a user loads depends on either -- only `specs/**` and
 `tests/specs/**` name a cl-spec package -- but both need cl-spec, which is not in Quicklisp:
 `./tools/fetch-cl-spec.sh` fetches it at the pinned revision. Load `cl-gbdt/specs/check-it`
@@ -340,13 +343,12 @@ It must report every leaf system as `PASS` (`N/N leaf systems load alone`).
 
 ## MCP Setup
 
-`.mcp.json` points at a cl-mcp HTTP server on port 3001. Start it from a REPL that has
-cl-mcp available and leave it running:
+Start the cl-mcp HTTP server on the port configured in the local `.mcp.json`.
+The example uses the default port and enables the contract tools.
 
 ```lisp
 (asdf:load-system :cl-mcp)  ; or (ql:quickload :cl-mcp)
-(cl-mcp:start-http-server :port 3001)
-;; => serving at http://127.0.0.1:3001/mcp; the REPL stays usable
+(cl-mcp:start-http-server :port 3000 :tool-groups '(:cl-spec))
 ```
 
 The server must be up *before* Claude Code starts, otherwise the `cl-mcp` tools will not

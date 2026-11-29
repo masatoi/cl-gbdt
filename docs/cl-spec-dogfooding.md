@@ -2,13 +2,9 @@
 
 ## What this is
 
-`specs/` holds an optional bundle of executable specifications written with
-[cl-spec](https://github.com/masatoi/cl-spec), pinned at revision `08d3ada`
-(`08d3adaf912b614537ca32cf5a9451fe0b807337`, fetched by `./tools/fetch-cl-spec.sh`). Two
-systems carry it: `cl-gbdt/specs` registers six Function Specs and nine Properties with
-cl-spec core alone, and `cl-gbdt/tests/specs` runs every one of them at seed 42 as a Rove
-suite. Neither is a dependency of any system a user loads; core `cl-gbdt` still loads with no
-cl-spec in the image. From the shell, the gate is
+`cl-gbdt/specs` registers six Function Specs and nine Properties with
+`cl-spec/definitions`. The Rove suite `cl-gbdt/tests/specs` checks all fifteen at seed 42.
+Both systems are optional. To run the suite from the shell:
 
 ```bash
 ./tools/fetch-cl-spec.sh
@@ -16,15 +12,50 @@ CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/specs ros run -- --non-interactive \
   --load tools/ci/run-tests.lisp
 ```
 
-and from a cl-mcp session, `load-system cl-gbdt/specs/check-it` and then `spec-check
-function=<target>` (a contract) or `spec-check symbol=<target>` (the Properties about it).
-[CONTRIBUTING.md](../CONTRIBUTING.md#running-the-executable-specifications) has both routes.
+In cl-mcp, load `cl-gbdt/specs/check-it` and use `spec-check-batch symbol=<target>`
+to run a function's contract and its directly registered Properties.
+[Contributor examples](../CONTRIBUTING.md#running-the-executable-specifications)
 
-This file is the dogfooding feedback log the introduction plan asked for (its section 17):
-what could be specified, what could not, what was done instead, and the evidence for each.
+## 2026-11-29 compatibility check
+
+The CI fetch script pins [cl-spec `2703216`](https://github.com/masatoi/cl-spec/commit/27032164088e53a9d13f37bd208425b77bd4f1f5).
+The development prompts were synchronized with [cl-mcp `ade6d44`](https://github.com/cl-ai-project/cl-mcp/commit/ade6d4463ef36329cc4d35ab07cb121f46b3503d).
+The six contracts and nine Properties each passed 200 trials at seed 42. The contracts
+rejected zero inputs. The initial case counts were 99/101 for `contrib-shape`, 94/106 for
+`normalize-parameters`, and 118/82 for `objective-single-float`, in declaration order.
+After its generator added exact values and midpoint examples, `objective-single-float`
+passed 122 `:real` and 78 `:not-real` calls at the same seed.
+The generated runs reported `input-coverage-unmeasured`. The Property checks also reported
+`rejection-counts-unmeasured`. For `normalize-parameters` and `training-report-from-history`,
+the function-only calls also reported `properties-not-run` and the Properties-only calls
+reported `contract-not-run`. The explicit batch selected all six contracts and nine Properties.
+
+`series-values` now declares its elements as `(nullable double-float)`. The check-it backend
+can sample the simple-vector spec directly. The domain still admits NIL and doubles and
+excludes single-floats and adjustable vectors. The three contracts that depend on it
+acquired new digests. Both columns use the current pin's `fnv1a64-v2:` algorithm.
+
+| Function Spec | Before the declaration edit | After |
+|---|---|---|
+| `make-training-series` | `98d44f7c438f8270` | `f77f0f6b8018b32d` |
+| `make-training-report` | `1f844c5f8cca1448` | `a395e55d46119375` |
+| `training-report-from-history` | `fae4d8fbc0953a6e` | `ece59d8d43af9b53` |
+
+The current backend generates `double-float` and `keyword` directly. The bundle keeps its
+custom draws for decimal exponent coverage, repeated backend keys and true ratios. Plain
+`ratio` still signals `generator-unavailable`. Whole-call generators can now supply an
+explicit `:shrink` clause. The six generators in this bundle supply no shrinker. The pinned
+backend also validates independently generated Property arguments before calling the body.
+All nine Properties passed that validation.
+
+## September 2026 baseline
+
+The rest of this log records the original measurements with cl-spec
+[`08d3ada`](https://github.com/masatoi/cl-spec/commit/08d3adaf912b614537ca32cf5a9451fe0b807337),
+including the generator limitations and mutation experiments at that revision.
 **Every number below was re-measured on 2026-09-23** against the tree at `5f5535d`, in a fresh
 cl-mcp worker, after `load-system cl-gbdt clear_fasls=true` and `load-system
-cl-gbdt/specs/check-it`, with the local cl-spec checkout at exactly the pinned revision. Where
+cl-gbdt/specs/check-it`, with the local cl-spec checkout at that revision. Where
 a number from planning did not reproduce, the entry says so and gives the re-measured one.
 Two later changes moved the declarations, and every digest, case count and mutation result
 below was re-measured the same way after each: the `*print-case*` fix (see [Findings about

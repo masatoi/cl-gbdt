@@ -3998,8 +3998,9 @@ Signals `wrong-backend-reference', `released-handle-error' and `backend-not-open
 Return PLIST as a list of (NAME . VALUE) string pairs, in order.
 
 Nothing is validated or filtered: a backend-specific parameter passes through untouched,
-which is what `make-dataset' and `train' promise. Signals `data-error' when PLIST has an
-odd length, because a silently dropped final key is how a parameter goes missing.
+which is what `make-dataset' and `train' promise. Ratios are rendered through double-float.
+For magnitudes above most-positive-double-float the conversion depends on the floating-point
+traps in force. An odd PLIST signals `data-error' before any value is rendered.
 ```
 
 <a id="cl-gbdt-open-backend"></a>

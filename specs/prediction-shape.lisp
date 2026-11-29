@@ -14,7 +14,7 @@
 
 (uiop:define-package #:cl-gbdt/specs/prediction-shape
   (:use #:cl)
-  (:import-from #:cl-spec/main
+  (:import-from #:cl-spec/definitions
                 #:defgenerator
                 #:defspec-function)
   (:import-from #:cl-gbdt/src/config/prediction-shape

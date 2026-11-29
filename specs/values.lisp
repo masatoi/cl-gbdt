@@ -12,9 +12,13 @@
 ;;;; pattern: any keyword or string validates, and a fixed set is drawn. Specs used only as
 ;;;; Property domains (`parameter-value', `parameter-pair') are sampling domains and say so.
 
+;;;; The generator limitations above describe the September 2026 pin. With cl-spec 5b92f71,
+;;;; check-it generates double-floats and keywords directly. The generators below still
+;;;; exercise a wider range of decimal exponents, real backend keys, and non-integer ratios.
+
 (uiop:define-package #:cl-gbdt/specs/values
   (:use #:cl)
-  (:import-from #:cl-spec/main
+  (:import-from #:cl-spec/definitions
                 #:defgenerator
                 #:defspec)
   (:export #:*parameter-keys*

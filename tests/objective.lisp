@@ -51,6 +51,31 @@
   (ok (eql 2.0f0 (objective-single-float 2)))
   (ok (typep (objective-single-float 0) 'single-float)))
 
+(deftest objective-rounding-is-independent-of-the-callers-float-controls
+  (let* ((saved (sb-int:get-floating-point-modes))
+         (above-midpoint 33554435/33554432)
+         (small (* 3/4 (rational least-positive-single-float)))
+         (inputs (list (float above-midpoint 1d0) (- (float above-midpoint 1d0))
+                       above-midpoint 33554435 (float small 1d0) small
+                       least-positive-double-float -0d0))
+         (expected (list 1.0000001f0 -1.0000001f0 1.0000001f0 33554436f0
+                         least-positive-single-float least-positive-single-float 0f0 -0f0)))
+    (dolist (mode '(:nearest :zero :negative-infinity :positive-infinity))
+      (dolist (traps '(nil (:underflow :inexact)))
+        (let ((actual
+                (unwind-protect
+                    (progn
+                      (sb-int:set-floating-point-modes
+                       :rounding-mode mode :traps traps :current-exceptions nil
+                       :accrued-exceptions nil)
+                      (mapcar (lambda (value)
+                                (handler-case (objective-single-float value)
+                                  (arithmetic-error (condition) (type-of condition))))
+                              inputs))
+                  (apply #'sb-int:set-floating-point-modes saved))))
+          (ok (equal expected actual)
+              (format nil "nearest values under ~S with traps ~S" mode traps)))))))
+
 (deftest objective-single-float-refuses-an-element-that-is-not-a-real
   ;; A general array can hold anything, so this is the failure a caller reaches by returning
   ;; one holding a string or NIL. It must be this library's own condition naming what was

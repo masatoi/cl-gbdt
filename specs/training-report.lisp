@@ -24,9 +24,13 @@
 ;;;; (docs/cl-spec-dogfooding.md, G5), so whole-call generators supply those keys -- which
 ;;;; changes what is sampled, not what the contract admits.
 
+;;;; The generation measurements above describe the September 2026 pin. SERIES-VALUES now
+;;;; uses (nullable double-float) and can be sampled directly. The constructor generators
+;;;; still exercise omitted keywords and explicit NILs.
+
 (uiop:define-package #:cl-gbdt/specs/training-report
   (:use #:cl)
-  (:import-from #:cl-spec/main
+  (:import-from #:cl-spec/definitions
                 #:defgenerator
                 #:defspec
                 #:defspec-function)
@@ -58,10 +62,6 @@
 (defparameter *metrics* '("l2" "auc" "binary_logloss")
   "Metric names the generators draw from.")
 
-(defun double-or-nil-p (object)
-  "True when OBJECT is a `double-float' or NIL -- one element of a series' values."
-  (or (null object) (typep object 'double-float)))
-
 (defun draw-values ()
   "Return a fresh simple-vector of zero to five doubles and NILs."
   (coerce (loop :repeat (random 6)
@@ -73,7 +73,7 @@
   (if (zerop (random 2)) nil (format nil "valid-~D" (random 10))))
 
 (defspec series-values
-  (and (type simple-vector) (vector-of (satisfies double-or-nil-p))))
+  (and (type simple-vector) (vector-of (nullable double-float))))
 
 (defun draw-metric ()
   "Return a fresh copy of one of `*metrics*', as a backend's own string would be."

@@ -16,7 +16,7 @@
   (:use #:cl #:rove)
   ;; Bare: the bundle plus the check-it backend, which is what makes generation possible.
   (:import-from #:cl-gbdt/specs/check-it)
-  (:import-from #:cl-spec/main)
+  (:import-from #:cl-spec)
   (:import-from #:cl-gbdt/specs/all
                 #:contract-names
                 #:property-names
@@ -42,30 +42,6 @@
            (and (>= (length name) (length prefix))
                 (string= prefix name :end2 (length prefix)))))))
 
-(defun contract-verdict (name)
-  "Run NAME's Function Spec at +SEED+ and return a plist of what CI judges it by.
-
-`cl-spec:result-data' returns a plist even for a contract with no `:cases' clause, its
-:CASES and :DECLARED-CASES both NIL then -- confirmed at seed 42 for a case-less contract
-(`cl-gbdt/src/training-report:make-training-series') and a `:cases' one
-(`cl-gbdt/src/config/prediction-shape:contrib-shape') before this was written. :CASE-REPORT,
-:DECLARED-CASES and :CASE-CALLS (a (name . called) alist built straight from :CASE-REPORT's
-own :CASES entries) let a caller re-derive the never-called check from the declared case
-names and each case's own :CALLED count, rather than trusting :CASE-REPORT's :NEVER-CALLED
-key alone -- a renamed or dropped :CASE-REPORT key would otherwise leave CASE-REPORT NIL,
-:NEVER-CALLED vacuously NIL too, and the case check passing on nothing."
-  (let* ((result (cl-spec:check-function name :trials +contract-trials+ :seed +seed+))
-         (case-report (getf (cl-spec:result-data result) :case-report)))
-    (list :status (cl-spec:property-result-status result)
-          :rejected (cl-spec:function-check-result-rejected result)
-          :never-called (and (consp case-report) (getf case-report :never-called))
-          :case-report case-report
-          :declared-cases (and (consp case-report) (getf case-report :declared-cases))
-          :case-calls (and (consp case-report)
-                            (mapcar (lambda (case)
-                                      (cons (getf case :name) (getf case :called)))
-                                    (getf case-report :cases))))))
-
 (deftest every-registered-definition-is-listed
   (testing "the registry holds nothing from this project that the lists leave out"
     ;; The lists are what the two tests below run. A definition added to specs/ and not to
@@ -90,36 +66,21 @@ key alone -- a renamed or dropped :CASE-REPORT key would otherwise leave CASE-RE
       (ok (plusp (length (property-names))) "the bundle lists at least one property"))))
 
 (deftest every-contract-holds-at-the-fixed-seed
-  (let ((verdicts nil))
+  (let ((policy '(:policy-version 1
+                  :requirements ((:kind :requested-trials-completed)
+                                 (:kind :all-declared-cases :min-checked 1)))))
     (dolist (name (contract-names))
-      (testing (format nil "~S" name)
-        (let ((verdict (contract-verdict name)))
-          (push (cons name verdict) verdicts)
-          (ok (eq :passed (getf verdict :status))
-              (format nil "~S at seed ~D: ~S" name +seed+ (getf verdict :status)))
-          (ok (eql 0 (getf verdict :rejected))
-              (format nil "~S rejected ~S generated inputs" name (getf verdict :rejected)))
-          (ok (null (getf verdict :never-called))
-              (format nil "~S never called case(s) ~S" name (getf verdict :never-called)))
-          ;; Non-vacuous even if a future cl-spec renames or drops :CASE-REPORT: that would
-          ;; leave CASE-REPORT NIL and this assertion, not just :NEVER-CALLED above, red.
-          (ok (consp (getf verdict :case-report))
-              (format nil "~S: no case report (expected a plist, even for a case-less
-contract)" name))
-          (ok (= (length (getf verdict :declared-cases)) (length (getf verdict :case-calls)))
-              (format nil "~S: ~D declared case(s) but ~D case report(s): ~S"
-                      name (length (getf verdict :declared-cases))
-                      (length (getf verdict :case-calls)) (getf verdict :case-calls)))
-          (ok (every (lambda (call) (plusp (cdr call))) (getf verdict :case-calls))
-              (format nil "~S: some declared case was called zero times: ~S"
-                      name (getf verdict :case-calls))))))
-    (testing "at least one listed contract declares cases"
-      ;; Otherwise the two case assertions above hold on every contract only because none
-      ;; of them ever has a case to check -- true of an empty set, and not what "every
-      ;; declared case was called" is meant to prove.
-      (ok (some (lambda (entry) (getf (cdr entry) :declared-cases)) verdicts)
-          "no contract in the bundle declared any :cases -- the case checks above never ran
-on a real case"))))
+      (testing (symbol-name name)
+        (let* ((result (cl-spec:check-function name :trials +contract-trials+ :seed +seed+))
+               (rejected (cl-spec:function-check-result-rejected result)))
+          (ok (eq :passed (cl-spec:judge-contract-result result policy))
+              (format nil "~A (seed ~D)"
+                      (cl-spec:format-check-summary result :policy policy) +seed+))
+          (ok (eql 0 rejected)
+              (format nil "~S rejected ~S inputs at seed ~D" name rejected +seed+))))))
+  (ok (some (lambda (name) (getf (cl-spec:function-spec-data name) :cases))
+            (contract-names))
+      "At least one contract declares cases."))
 
 (deftest every-property-holds-at-the-fixed-seed
   (dolist (name (property-names))
@@ -131,6 +92,24 @@ on a real case"))))
         (ok (eql +property-trials+ (cl-spec:property-result-trials result))
             (format nil "~S ran ~S trials" name (cl-spec:property-result-trials result)))))))
 
+(deftest printer-property-runs-with-a-truncated-repl-printer
+  (let ((result
+          (let ((*print-length* 1))
+            (cl-spec:run-property
+             'cl-gbdt/specs/parameters:normalize-parameters-ignores-the-caller-s-printer
+             :profile :normal :seed +seed+))))
+    (ok (eq :passed (cl-spec:property-result-status result)))
+    (ok (= +property-trials+ (cl-spec:property-result-trials result)))))
+
+(deftest series-values-can-be-sampled-directly
+  (let* ((spec 'cl-gbdt/specs/training-report:series-values)
+         (samples (cl-spec:sample spec :count 20 :seed +seed+)))
+    (ok (= 20 (length samples)))
+    (ok (every (lambda (sample) (cl-spec:validp spec sample)) samples))
+    (ok (cl-spec:validp spec #(nil 1d0)))
+    (ok (not (cl-spec:validp spec #(1f0))))
+    (ok (not (cl-spec:validp spec (make-array 1 :adjustable t :initial-element nil))))))
+
 (defun call-verdict (name arguments)
   "Check the one call NAME applied to ARGUMENTS against NAME's registered contract.
 
@@ -139,6 +118,50 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
 `:error' for what the target did with it."
   (handler-case (cl-spec:call-check-result-status (cl-spec:check-call name arguments))
     (cl-spec:invalid-call-arguments () :refused)))
+
+(deftest parameter-numbers-require-one-complete-decimal-token
+  (dolist (example '((0.5d0 "0.5 0") (1/2 "0.5 ") (16d0 "#x10")
+                     (1/2 "1/2") (0.5 "0.5f0") (1d0 "1e") (1d0 "1e99999")
+                     (31 " 31") (0.5d0 "0.25")))
+    (destructuring-bind (value text) example
+      (ok (not (cl-gbdt/specs/parameters::denotes-p value text))
+          (format nil "refuse ~S for ~S" text value))))
+  (dolist (example '((1/2 "+.5") (0.5d0 "5E-1") (-31 "-31") (1d-7 "1.0e-7")))
+    (ok (apply #'cl-gbdt/specs/parameters::denotes-p example)
+        (format nil "accept ~S" example))))
+
+(deftest objective-rounding-at-representable-values-and-midpoints
+  ;; The gap above 1 in binary32 is 2^-23. A quarter and three quarters of
+  ;; that gap put the exact input on opposite sides of the midpoint.
+  (dolist (example (list (list 1 1f0 0.99999994f0)
+                         (list (+ 1 1/33554432) 1f0 1.0000001f0)
+                         (list (+ 1 3/33554432) 1.0000001f0 1f0)
+                         (list (- (+ 1 3/33554432)) -1.0000001f0 -1f0)
+                         ;; These two inputs become the same double-float.
+                         (list (- (+ 1 1/16777216) (expt 2 -100)) 1f0 1.0000001f0)
+                         (list (+ 1 1/16777216 (expt 2 -100)) 1.0000001f0 1f0)
+                         (list (* 3/4 (rational least-positive-single-float))
+                               least-positive-single-float 0f0)
+                         (list (* -1/4 (rational least-positive-single-float))
+                               -0f0 (- least-positive-single-float))
+                         (list least-positive-single-float least-positive-single-float 0f0)
+                         (list 0 0f0 least-positive-single-float)))
+    (destructuring-bind (input nearest neighbor) example
+      (ok (eql nearest (cl-gbdt/src/config/objective:objective-single-float input)))
+      (ok (cl-gbdt/specs/objective::within-single-rounding-p nearest input))
+      (ok (not (cl-gbdt/specs/objective::within-single-rounding-p neighbor input))
+          (format nil "~S is farther from ~S than ~S" neighbor input nearest)))))
+
+(deftest ratio-parameter-domain-follows-the-double-float-range
+  (let ((name 'cl-gbdt/src/parameters:normalize-parameters)
+        (limit (rational most-positive-double-float))
+        (large (/ (expt 10 309) 3)))
+    (dolist (sign '(1 -1))
+      (ok (eq :rejected (call-verdict name (list (list :rate (* sign large))))))
+      (ok (eq :passed (call-verdict name (list (list :rate (* sign (- limit 1/2))))))))
+    (ok (eq :passed (call-verdict name (list (list :count (expt 10 309))))))
+    (ok (eq :passed (call-verdict name (list (list :rate large :dangling))))
+        "an odd plist still signals data-error before rendering any value")))
 
 (deftest declared-domains-exclude-what-the-targets-cannot-take
   ;; Every contract here is run by a generator that draws only well-formed calls, so a
@@ -163,6 +186,12 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
                  (list "a real beyond single-float range, whose outcome is trap-dependent"
                        'cl-gbdt/src/config/objective:objective-single-float
                        (list 1d100))
+                 (list "positive infinity is outside the single-float conversion guarantee"
+                       'cl-gbdt/src/config/objective:objective-single-float
+                       (list sb-ext:double-float-positive-infinity))
+                 (list "negative infinity is outside the single-float conversion guarantee"
+                       'cl-gbdt/src/config/objective:objective-single-float
+                       (list sb-ext:double-float-negative-infinity))
                  (list "a history naming a dataset its names do not reach"
                        'cl-gbdt/src/training/history:training-report-from-history
                        (list (list (list (list 4 (copy-seq "l2") 1d0)))

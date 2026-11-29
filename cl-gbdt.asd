@@ -172,6 +172,9 @@ guard, and have no portable fallback."
                "cl-gbdt/tests/functional/xgboost-standalone")
   :perform (test-op (op c) (symbol-call :rove :run c)))
 
+;;; The following note records the September 2026 layout. The systems below now split
+;;; registration (cl-spec/definitions) from execution (the public cl-spec/check-it system).
+
 ;;; The executable specifications under specs/: cl-spec contracts and Properties about
 ;;; cl-gbdt's pure helpers and report objects. Optional -- nothing above depends on it, and
 ;;; it is the only system here that names cl-spec. It needs cl-spec core only; the check-it
@@ -179,10 +182,16 @@ guard, and have no portable fallback."
 ;;; (specs/check-it.lisp), which is what running the checks needs.
 (defsystem "cl-gbdt/specs"
   :description "Executable cl-spec specifications of cl-gbdt's pure helpers and report
-objects. Development only; loads without either shared library and depends on cl-spec."
+objects. Registers declarations with cl-spec/definitions and opens no shared library."
   :license "MIT"
   :class :package-inferred-system
   :depends-on ("cl-gbdt/specs/all"))
+
+(defsystem "cl-gbdt/specs/check-it"
+  :description "Executable specifications with the check-it generator backend."
+  :license "MIT"
+  :depends-on ("cl-gbdt/specs" "cl-spec/check-it")
+  :components ((:file "specs/check-it-package")))
 
 ;;; Runs every definition in `cl-gbdt/specs' at a fixed seed. Named under cl-gbdt/tests/ so
 ;;; rove's prefix match finds tests/specs/checks.lisp; kept out of `cl-gbdt/tests' itself so

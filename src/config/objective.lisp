@@ -63,24 +63,59 @@ for. A separate scan here would double a per-iteration cost purely for diagnosti
            :given (list :gradient (%array-shape grad) :hessian (%array-shape hess))))
   (values))
 
+(defun %single-from-rounded-units (units exponent negativep)
+  "Encode the rounded magnitude UNITS * 2^EXPONENT and its sign in binary32."
+  ;; At 2^-149 the units are the magnitude bits, including the first normal
+  ;; numbers. Each larger unit exponent increments the exponent field at bit 23.
+  (let ((bits (+ units (ash (+ exponent 149) 23))))
+    (sb-kernel:make-single-float (if negativep (- bits #x80000000) bits))))
+
+(defun %double-to-single-float (value)
+  "Round the exact binary64 significand to the nearest binary32 unit."
+  (declare (type double-float value))
+  (when (or (sb-ext:float-nan-p value) (sb-ext:float-infinity-p value))
+    (return-from %double-to-single-float (coerce value 'single-float)))
+  (multiple-value-bind (mantissa exponent sign) (integer-decode-float value)
+    (let ((leading-exponent (1- (+ exponent (integer-length mantissa)))))
+      (cond ((or (zerop mantissa) (< leading-exponent -150))
+             (if (minusp sign) -0f0 0f0))
+            ((and (>= leading-exponent 127) (> (abs value) most-positive-single-float))
+             (coerce value 'single-float))
+            (t
+             (let* ((step (max -149 (- leading-exponent (1- (float-digits 1f0)))))
+                    (units (round mantissa (ash 1 (- step exponent)))))
+               (%single-from-rounded-units units step (minusp sign))))))))
+
+(defun %rational-to-single-float (value)
+  "Round the rational VALUE directly to binary32, including subnormal values."
+  (let ((magnitude (abs value)))
+    (when (or (typep value '(integer -16777216 16777216))
+              (> magnitude (rational most-positive-single-float)))
+      (return-from %rational-to-single-float (coerce value 'single-float)))
+    ;; Subnormals all have the spacing of the smallest normal number.
+    (let* ((normal-magnitude (max magnitude (rational least-positive-normalized-single-float)))
+           (exponent (- (integer-length (numerator normal-magnitude))
+                        (integer-length (denominator normal-magnitude)))))
+      (when (< normal-magnitude (expt 2 exponent))
+        (decf exponent))
+      (let* ((step (- (1+ exponent) (float-digits 1f0)))
+             (units (round magnitude (expt 2 step))))
+        (%single-from-rounded-units units step (minusp value))))))
+
 (defun objective-single-float (value)
   "Return VALUE as a `single-float', signalling `unsupported-element-type' unless it is a
 real.
 
-The portable guarantee covers a real no larger in magnitude than `most-positive-single-float':
-it comes back as the nearest `single-float', subnormals included. A real beyond that has no
-single-float to become, and what `coerce' then does is decided by the floating-point traps in
-force, not by this function: an infinity where `:overflow' is masked -- which includes every
-call `train' makes, inside `with-foreign-float-traps-masked' -- and `floating-point-overflow'
-where it is trapped, as SBCL does by default on x86-64 outside that mask. specs/objective.lisp
-states the same boundary as its contract's `:pre'.
+A real no larger in magnitude than `most-positive-single-float' becomes the nearest
+single-float, subnormals included. Rounding uses the exact value and is independent of
+the caller's rounding mode and trap settings. Beyond that range the usual coercion applies.
+A value just beyond an endpoint can still round to it. If the conversion overflows, SBCL
+follows the current rounding mode and floating-point traps.
 
 Both backends write the caller's gradient and Hessian into a `const float*' buffer one
 element at a time, coercing as they go -- see `cl-gbdt/src/lightgbm/native''s
 `%update-one-iteration-custom' and `cl-gbdt/src/xgboost/native''s
-`%train-one-iteration-custom'. This is that coercion, with the element's own check in front
-of it, which is why the check costs the loop a `realp' test per element rather than the
-extra pass a separate validation scan over both arrays would cost every iteration.
+`%train-one-iteration-custom'. The copy loop checks and converts each element in one pass.
 
 `unsupported-element-type', naming the offending element's TYPE, rather than the
 `type-error' `coerce' raises for a string: it is the condition
@@ -89,9 +124,11 @@ not a real, with the same `(type-of value)' in GIVEN, so the two places a caller
 numbers reach a foreign buffer refuse a non-number the same way. It is signalled while the
 foreign buffers exist -- `cffi:with-foreign-objects' has allocated them -- but before the
 library has been called at all, and that allocation is unwound with everything else."
-  (unless (realp value)
-    (error 'unsupported-element-type :given (type-of value)))
-  (coerce value 'single-float))
+  (typecase value
+    (single-float value)
+    (double-float (%double-to-single-float value))
+    (rational (%rational-to-single-float value))
+    (t (error 'unsupported-element-type :given (type-of value)))))
 
 (defparameter *objective-parameter-names*
   '("objective" "objective_type" "app" "application" "loss")

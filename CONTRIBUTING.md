@@ -44,8 +44,9 @@ To run a single test from the REPL:
 
 `specs/` holds an optional bundle of [cl-spec](https://github.com/masatoi/cl-spec) Function
 Specs and Properties about the pure helpers and the training report. `cl-gbdt/specs`
-registers them; `cl-gbdt/tests/specs` runs every one at seed 42 and fails if one fails,
-rejects a generated input, or leaves a `:cases` branch uncalled. Nothing a user loads depends
+registers them with `cl-spec/definitions`. The Rove suite `cl-gbdt/tests/specs` runs each
+at seed 42. Every contract must complete its trial budget, reject zero inputs and check
+each declared case. Every Property must pass all 200 trials. Nothing a user loads depends
 on either, and neither needs a shared library -- but both need cl-spec, which is not in
 Quicklisp. Fetch it once, at the revision this repository pins:
 
@@ -61,22 +62,32 @@ CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/specs ros run -- --non-interactive \
   --load tools/ci/run-tests.lisp
 ```
 
-From a cl-mcp session, load `cl-gbdt/specs/check-it` -- the bundle plus the check-it backend
-that generation needs -- and run one definition at a time:
+Rove should list `cl-gbdt/tests/specs/checks`. If it discovers zero test files, the gate
+exits with an error. An older local Rove checkout can shadow the copy in Quicklisp.
+The 2026-01-01 Quicklisp version ran the suite in the compatibility check.
+
+In cl-mcp, enable the `cl-spec` tool group and load `cl-gbdt/specs/check-it` in the worker.
+It loads the declarations and the public `cl-spec/check-it` system together.
 
 ```text
-load-system  system: "cl-gbdt/specs/check-it"
-spec-check   function: "cl-gbdt/src/config/prediction-shape:contrib-shape"
-             trials: 200  seed: "42"
-spec-check   symbol: "cl-gbdt/src/parameters:normalize-parameters"  profile: "normal"
+load-system       system: "cl-gbdt/specs/check-it"
+spec-check        function: "cl-gbdt/src/config/prediction-shape:contrib-shape"
+                  trials: 200  seed: "42"
+spec-check-batch  symbol: "cl-gbdt/src/parameters:normalize-parameters"
+                  trials: 200  profile: "normal"  seed: "42"
+spec-check-input  function: "cl-gbdt/src/config/prediction-shape:contrib-shape"
+                  arguments: [0, 2, 3]
+run-tests         system: "cl-gbdt/tests/specs"
 ```
 
-`function=` runs a contract only and `symbol=` the Properties about a symbol only, so run
-both. If the worker's registry lost the definitions -- `cl-spec:clear-registry`, or a freshly
-bound `cl-spec:*registry*` -- `(cl-gbdt/specs/all:register-specifications)` reloads just the
+The batch checks the contract and all three Properties about `normalize-parameters`.
+For a Properties-only run, use `spec-check symbol=...` with `profile="normal"`.
+The concrete input selects the `:underivable` case. If the worker's registry lost the
+definitions after `cl-spec:clear-registry` or binding a fresh `cl-spec:*registry*`,
+`(cl-gbdt/specs/all:register-specifications)` reloads just the
 specification files into it; do not reach for `asdf:load-system ... :force t`, which may
-recompile cl-spec itself under live objects. [`docs/cl-spec-dogfooding.md`](docs/cl-spec-dogfooding.md) lists every definition,
-its seed-42 result, and what cl-spec could not yet express.
+recompile cl-spec itself under live objects. The verified revisions and the original
+seed-42 measurements are in the [cl-spec dogfooding log](docs/cl-spec-dogfooding.md).
 
 ## Running the functional tests
 
