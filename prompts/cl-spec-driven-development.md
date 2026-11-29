@@ -123,7 +123,7 @@ Then read only the definitions you need with `spec-describe`.
 | A Property's inputs, body and declaration | `spec-describe kind="property" name=...` |
 | A named data spec | `spec-describe kind="spec" name=...` |
 
-A Function Spec is named by its target function's symbol, and `spec-list`'s `package` filter matches the home package of each name. To find a Function Spec, filter by the target's package or leave `package` out; the package of the file that declares it does not match.
+A Function Spec is named by its target function's symbol. By default `spec-list` filters by its home package. Use `package_mode="external"` and `package` to search a public package's exports, including re-exports. Use `detail="compact"` to get the qualified names for an explicit batch.
 In `spec-symbol`, read both the definitions named by the symbol itself and the related Properties under `properties_about`.
 
 In a Function Spec, read not only the types and shapes of the inputs but also `:pre`, `:returns` (including multiple values), `:post` or `:post-values`, `:signals`, `:cases`, `:capture`, `:state-post` and the argument generator.
@@ -206,8 +206,8 @@ Four rules, each of which otherwise costs a compile-error round trip:
 When `:pre` refuses most generated inputs, write an `:args-generator` that produces admissible ones instead of raising `trials`.
 For the full clause grammar, run `code-describe` on the macro once cl-spec is loaded (`cl-spec:defspec-function`, `cl-spec:defproperty`, `cl-spec:defspec`, `cl-spec:defgenerator`): each docstring lists its clauses. Existing declarations in the project are the next best reference. cl-spec's own README and examples are usually outside the project root, where the file tools refuse to read.
 
-Edit declarations with `lisp-edit-form` or `lisp-patch-form` like any other form. `form_type` is the macro name without a package prefix (`defspec-function`, `defproperty`, `defspec`, `defgenerator`), even when the source writes `cl-spec:defspec-function`, and `form_name` is the defined name; for `defspec-function` that is the target function's name.
-In an `.asd`, `form_type` is `"defsystem"`, never `"asdf:defsystem"`.
+Edit declarations with `lisp-edit-form` or `lisp-patch-form` like any other form. `form_type` is the macro name (`defspec-function`, `defproperty`, `defspec`, `defgenerator`); a package prefix is ignored, so `cl-spec:defspec-function` works as well, and `form_name` is the defined name; for `defspec-function` that is the target function's name.
+In an `.asd`, `form_type` is `"defsystem"` (or `"asdf:defsystem"`).
 
 ## 4. Recording the Baseline
 
@@ -275,9 +275,10 @@ Preserve not only the case of this bug but every other input, state and branch t
 **Editing a file does not update the definitions in the worker.**
 After saving, reload the systems that define the implementation and the contracts with `load-system`.
 
-Plain `force=true` recompiles only files whose source is newer than their FASL, so an edit made within the same second as the last compile can be missed.
+Plain `force=true` recompiles the files of the project whose source is newer than their FASL, or written in the same second as it; a changed file in another project, such as a dependency, can still be missed.
 For the acceptance check after a fix, use `clear_fasls=true`, which deletes every FASL under the source directory of the system you name.
-Name the **primary** system, the one the `.asd` defines. A package-inferred subsystem such as `my-app/src/contracts` has no source directory of its own, so `clear_fasls=true` on it deletes nothing, while the response still reports that it cleared.
+A package-inferred subsystem such as `my-app/src/contracts` has no source directory of its own, so its **primary** system's (the one the `.asd` defines) is cleared instead, which holds every FASL in the tree.
+Read `fasls_deleted` in the response: `0` means nothing was forced to recompile.
 Then load the contract system, which the application does not depend on, to recompile and re-register the contracts.
 If the contracts or another changed dependency live in a different project, clear that project's primary system too.
 
@@ -354,11 +355,10 @@ Run the relevant unit and integration tests with `run-tests`, and widen to the w
 
 ## 9. Auxiliary Operations Through the Public API, and Recovery
 
-The cl-spec tools are exactly `spec-list`, `spec-symbol`, `spec-describe` and `spec-check`; use them and the ordinary cl-mcp tools first.
+Use `spec-check-batch` with `symbol` for its contract and directly registered properties, or pass explicit `functions` and `properties` arrays. Set `trials` for contracts and `profile` for properties. Read the status and replay arguments of each item.
 For an operation none of them provides, check the public API of the cl-spec in use and call it through `repl-eval`.
 
-To check one arbitrary concrete argument list, consider `cl-spec:check-call` and `cl-spec:call-check-data`.
-This is a separate check from re-running a generated test; do not merge its result into, or overwrite, the original `spec-check` tally or `verified`.
+`spec-check-input` accepts a caller-owned argument list or one fixture recipe. Use `{"object_id":"…"}` for a live argument from this worker. Its result describes the single input. Keep the original generated run's tally and `verified` when reporting a concrete check alongside it.
 Keep any important regression example you find in source, as an ordinary test or a Property.
 
 To use a saved counterexample artifact, check the inputs and constraints of that public API.

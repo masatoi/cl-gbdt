@@ -18,7 +18,7 @@
 
 (uiop:define-package #:cl-gbdt/specs/history
   (:use #:cl)
-  (:import-from #:cl-spec/main
+  (:import-from #:cl-spec/definitions
                 #:defgenerator
                 #:defproperty
                 #:defspec
@@ -85,7 +85,8 @@
   (list-of (list-of sampled-history-entry :max-length 6) :max-length 6))
 
 (defspec sampled-dataset-names
-  (list-of (nullable string) :min-length 4 :max-length 4))
+  (or (list-of (nullable string) :min-length 4 :max-length 4)
+      (vector-of (nullable string) :min-length 4 :max-length 4)))
 
 (defun history-pairs (history)
   "Every (INDEX . METRIC) pair in HISTORY, in iteration order and then entry order."
@@ -145,16 +146,24 @@ positions the function reads, with `elt'."
               (eql (training-report-best-score result) best-score)
               (eq (training-report-early-stopped-p result) early-stopped-p))))
 
+(defun check-history-series-at-round-counts (history dataset-names predicate)
+  "Check the reported count and test the series at zero, the history length and a larger count."
+  (let ((iterations (length history)))
+    (loop :for rounds :in (list 0 iterations (1+ iterations))
+          :for report := (training-report-from-history history rounds dataset-names)
+          :always (and (= rounds (training-report-num-rounds report))
+                       (funcall predicate (training-report-series report))))))
+
 (defproperty history-yields-one-series-per-pair-in-first-appearance-order
     ((history sampled-history) (dataset-names sampled-dataset-names))
   "Series are HISTORY's distinct (index, metric) pairs, in the order each was first seen."
   (:about training-report-from-history)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
-  (equal (mapcar #'series-pair
-                 (training-report-series
-                  (training-report-from-history history 0 dataset-names)))
-         (remove-duplicates (history-pairs history) :test #'equal :from-end t)))
+  (let ((expected (remove-duplicates (history-pairs history) :test #'equal :from-end t)))
+    (check-history-series-at-round-counts
+     history dataset-names
+     (lambda (series) (equal expected (mapcar #'series-pair series))))))
 
 (defproperty history-series-values-are-the-pair-s-values-in-order
     ((history sampled-history) (dataset-names sampled-dataset-names))
@@ -162,11 +171,13 @@ positions the function reads, with `elt'."
   (:about training-report-from-history)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
-  (every (lambda (series)
-           (equalp (training-series-values series)
-                   (pair-values history (training-series-index series)
-                                (training-series-metric series))))
-         (training-report-series (training-report-from-history history 0 dataset-names))))
+  (check-history-series-at-round-counts
+   history dataset-names
+   (lambda (series)
+     (loop :for item :in series
+           :always (equalp (training-series-values item)
+                           (pair-values history (training-series-index item)
+                                        (training-series-metric item)))))))
 
 (defproperty history-series-name-is-the-dataset-s-name
     ((history sampled-history) (dataset-names sampled-dataset-names))
@@ -174,7 +185,9 @@ positions the function reads, with `elt'."
   (:about training-report-from-history)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
-  (every (lambda (series)
-           (equal (training-series-name series)
-                  (elt dataset-names (training-series-index series))))
-         (training-report-series (training-report-from-history history 0 dataset-names))))
+  (check-history-series-at-round-counts
+   history dataset-names
+   (lambda (series)
+     (loop :for item :in series
+           :always (equal (training-series-name item)
+                          (elt dataset-names (training-series-index item)))))))

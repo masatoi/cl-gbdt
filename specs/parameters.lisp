@@ -13,7 +13,8 @@
 
 (uiop:define-package #:cl-gbdt/specs/parameters
   (:use #:cl)
-  (:import-from #:cl-spec/main
+  (:import-from #:cl-ppcre #:scan)
+  (:import-from #:cl-spec/definitions
                 #:defgenerator
                 #:defproperty
                 #:defspec-function)
@@ -33,8 +34,8 @@
 
 (defparameter *sampled-values*
   (list 31 0.05 0.05d0 1/3 t nil "binary" :gbdt -7 1.0d-7)
-  "Values `normalize-parameters-arguments' draws from, one per rendering rule. What the
-contract admits is any value; this is only what it samples.")
+  "Values `normalize-parameters-arguments' draws from, one per rendering rule. The contract's
+input domain is wider than this sample.")
 
 (defun string-pair-p (object)
   "True when OBJECT is a (NAME . VALUE) cons of two strings."
@@ -62,14 +63,16 @@ as the same number (a ratio as its `double-float')."
     ((eql t) (string= text "true"))
     (null (string= text "false"))
     (symbol (string= text (symbol-name value)))
-    (integer (= value (parse-integer text)))
+    (integer (and (scan "\\A[+-]?[0-9]+\\z" text)
+                  (= value (parse-integer text))))
     ((or float ratio)
-     (and (notany (lambda (char) (find char "dDfFsSlL/")) text)
-          (let ((*read-eval* nil)
-                (*read-default-float-format*
-                  (if (typep value 'single-float) 'single-float 'double-float)))
-            (= (read-from-string text)
-               (if (rationalp value) (coerce value 'double-float) value)))))))
+     (and (scan "\\A[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\z" text)
+          (with-standard-io-syntax
+            (let* ((expected (if (floatp value) value (coerce value 'double-float)))
+                   (*read-default-float-format* (type-of expected))
+                   (*read-eval* nil))
+              (handler-case (= (read-from-string text) expected)
+                ((or reader-error arithmetic-error) () nil))))))))
 
 (defgenerator normalize-parameters-arguments ()
   (let ((length (random 10)))
@@ -82,15 +85,15 @@ as the same number (a ratio as its `double-float')."
                              (nth (random (length *sampled-values*)) *sampled-values*))))))
 
 (defspec-function normalize-parameters
-  "A plist of any values whose key positions hold keywords or strings: even-length, it
-becomes one (NAME . VALUE) string pair per key; odd-length, it is refused with `data-error'."
-  ;; Any length, any value: nothing is validated or filtered, as the docstring promises. The
-  ;; generator keeps plists short and draws from a sampling set; that bounds what is tried,
-  ;; not what is promised.
+  "An even plist of keyword or string keys yields one string pair per key. Ratio values
+are rendered within double-float range. An odd plist signals data-error before rendering."
   (:args (plist (list-of t)))
   (:args-generator normalize-parameters-arguments)
-  ;; Without this, (42 7) would be admitted, and the implementation cannot name 42.
-  (:pre (keys-are-parameter-keys-p plist))
+  (:pre (and (keys-are-parameter-keys-p plist)
+             (or (oddp (length plist))
+                 (loop :for value :in (rest plist) :by #'cddr
+                       :always (or (not (typep value 'ratio))
+                                   (<= (abs value) (rational most-positive-double-float)))))))
   (:cases
    (:even-length
     (:when (evenp (length plist)))
@@ -130,15 +133,17 @@ becomes one (NAME . VALUE) string pair per key; odd-length, it is refused with `
 
 (defproperty normalize-parameters-ignores-the-caller-s-printer
     ((pairs (list-of parameter-pair :max-length 8))
+     (metrics (list-of (member :auc :l2 :rmse) :min-length 1 :max-length 4))
      (base (range integer 2 36))
      (radix boolean)
      (float-format (member single-float double-float short-float long-float))
      (print-case (member :upcase :downcase :capitalize)))
-  "Every value renders the same whatever printer state the caller binds."
+  "Scalar parameter values and lists of metric symbols are stable across printer bases,
+radix flags, default float formats and symbol case."
   (:about normalize-parameters)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
-  (let ((plist (pairs-plist pairs)))
+  (let ((plist (list* :metric metrics (pairs-plist pairs))))
     (equal (with-standard-io-syntax (normalize-parameters plist))
            (let ((*print-base* base)
                  (*print-radix* radix)

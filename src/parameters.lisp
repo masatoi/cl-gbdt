@@ -30,17 +30,16 @@ otherwise the decimal comes back carrying a `\"d0\"' marker."
 (defun parameter-value (value)
   "Return VALUE as the string a backend expects.
 
-`princ' rather than `prin1', so a string is not re-quoted. Printer specials are
-bound locally for the duration, so the result cannot depend on bindings already
-in force in the caller: `*print-base*' 10 and `*print-radix*' nil, so an integer
+`princ' rather than `prin1', so a string is not re-quoted. Integers use
+`*print-base*' 10 and `*print-radix*' nil, so an integer
 such as `:num-leaves 31' prints as plain decimal digits rather than, say, \"1F\",
 whatever the caller has bound `*print-base*' to.
 
 A symbol other than `T' and `NIL' is rendered as its `symbol-name', not printed:
 `princ' would lose the package but still apply the caller's `*print-case*', so
 `:gbdt' came out as \"GBDT\" or \"gbdt\" depending on a binding the caller may
-not know is in force. The name is what the default printer produced, so a caller
-who never bound `*print-case*' sees no change.
+not know is in force. Lists such as `(:auc :l2)' use the usual upper-case printer
+setting for the symbols inside them.
 
 Floats are the subtle case. A float prints with an exponent marker -- `\"0.05d0\"',
 `\"0.05f0\"' -- unless its type happens to be `*read-default-float-format*', and
@@ -62,14 +61,17 @@ and a ratio is rendered as a decimal rather than `\"1/3\"'."
       (ratio (%rational-to-decimal-string value))
       (float (let ((*read-default-float-format* (type-of value)))
                (princ-to-string value)))
+      (cons (let ((*print-case* :upcase))
+              (princ-to-string value)))
       (t (princ-to-string value)))))
 
 (defun normalize-parameters (plist)
   "Return PLIST as a list of (NAME . VALUE) string pairs, in order.
 
 Nothing is validated or filtered: a backend-specific parameter passes through untouched,
-which is what `make-dataset' and `train' promise. Signals `data-error' when PLIST has an
-odd length, because a silently dropped final key is how a parameter goes missing."
+which is what `make-dataset' and `train' promise. Ratios are rendered through double-float.
+For magnitudes above most-positive-double-float the conversion depends on the floating-point
+traps in force. An odd PLIST signals `data-error' before any value is rendered."
   (when (oddp (length plist))
     (error 'data-error))
   (loop :for (key value) :on plist :by #'cddr

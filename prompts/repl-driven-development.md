@@ -20,8 +20,8 @@ EXPLORE -> EXPERIMENT -> PERSIST -> VERIFY
 | Classes / generic functions | `clos-describe` | `symbol` (load-system first) |
 | Load system | `load-system` | `system`, `force`, `clear_fasls` |
 | Eval/test | `repl-eval` | `package`, `timeout_seconds` |
-| Edit form | `lisp-edit-form` | `form_type`, `form_name`, `operation`, `content` |
-| Patch form | `lisp-patch-form` | `form_type`, `form_name`, `old_text`, `new_text` |
+| Edit form | `lisp-edit-form` | `file_path`, `form_type`, `form_name`, `operation`, `content` |
+| Patch form | `lisp-patch-form` | `file_path`, `form_type`, `form_name`, `old_text`, `new_text` |
 | Inspect deeper | `inspect-object` | `id` (from `result_object_id`) |
 | Check syntax | `lisp-check-parens` | `path` or `code` (string) |
 | Expand macro | `lisp-macroexpand` | `path`+`form_type`+`form_name`, or `code`; `sub_form`, `level` |
@@ -32,7 +32,7 @@ EXPLORE -> EXPERIMENT -> PERSIST -> VERIFY
 
 **Minimal Workflow:** `repl-eval` (prototype) -> `lisp-edit-form` (persist) -> `repl-eval` (verify)
 
-**First-time Setup:** `fs-set-project-root` with `{"path": "."}` before file operations.
+**First-time Setup:** `fs-set-project-root` with the absolute path of your working directory before file operations (a relative path such as `"."` resolves on the server's side, not yours).
 
 **CRITICAL INITIAL STEP:** ALWAYS verify or set the project root using `fs-set-project-root` before attempting any file operations. Do this at the start of every session.
 
@@ -47,11 +47,13 @@ Tools run in two process types when the worker pool is enabled (default):
 - Lisp-aware: `lisp-read-file`, `lisp-edit-form`, `lisp-patch-form`, `lisp-check-parens`
 - Search: `clgrep-search`, `clhs-lookup`
 - Diagnostics: `pool-status`, `pool-kill-worker`
+- Scaffolding: `project-scaffold` (writes files only; `load-system` then registers the project in the worker)
 
 **Worker process** (isolated, one per session):
 - `repl-eval`, `load-system`, `run-tests`, `lisp-macroexpand`
 - `code-find`, `code-describe`, `code-find-references`, `clos-describe`
 - `inspect-object`
+- `spec-list`, `spec-symbol`, `spec-describe`, `spec-check`, `spec-check-input` and `spec-check-batch` (optional `cl-spec` group)
 
 `lisp-macroexpand` splits across both: the parent resolves `path`/`form_type`/`form_name`
 against the CST to locate the form's source text, then the worker expands it, because only
@@ -71,7 +73,7 @@ the text a client actually renders.)
 
 **Key guarantees:**
 - **Session affinity**: All calls route to the same dedicated worker. `load-system` then `code-find` works (shared state).
-- **Crash recovery**: Replacement auto-spawned; next call returns one-time crash notification. Re-issue `load-system`.
+- **Crash recovery**: Replacement auto-spawned. Each lost worker is told once -- by the call that met it, or else the next call, which is then not run -- naming the worker and why it ended. Re-issue `load-system`. Object ids from the lost worker are refused as stale.
 - **File edits and test reload**: `lisp-edit-form` writes to disk in parent. `run-tests` automatically force-reloads the test system before execution, so edited files are picked up. For `repl-eval` or `code-*` tools, you still need `load-system` or `(load "path")` to see changes.
 
 ## Shell Command Policy
@@ -121,8 +123,9 @@ the text a client actually renders.)
 **ALWAYS use `lisp-edit-form` or `lisp-patch-form` for modifying existing Lisp source code.** They preserve structure, comments, and formatting via CST parsing. Only use `fs-write-file` for brand new files.
 
 **`lisp-edit-form`** (structural, with parinfer auto-repair):
-- Operations: `replace`, `insert_before`, `insert_after`
+- Operations: `replace`, `insert_before`, `insert_after`, `delete` (`content` is ignored)
 - Content must be the complete form including `(defun ...)` wrapper
+- `replace` takes one top-level form; `insert_before`/`insert_after` take one or more, inserted in order as one block (several new definitions go in with one call)
 - For `defmethod`, MUST include specializers in `form_name`: `"print-object ((obj my-class) stream)"`
 
 **`lisp-patch-form`** (scoped text replacement, no auto-repair):
@@ -136,7 +139,7 @@ the text a client actually renders.)
 1. Create minimal file via `fs-write-file`: `(in-package ...)` + a stub `defun` as anchor
 2. Read `fs-write-file`'s response: if the file does not parse it says `WARNING`, shows the
    diagnosis, and the next write to it needs `allow_unparseable_overwrite: true`
-3. Expand via `lisp-edit-form`: `replace` the stub, then `insert_after` for additional forms
+3. Expand via `lisp-edit-form`: `replace` the stub, then one `insert_after` carrying the additional forms
 
 **File edits do not reload in the worker.** After `lisp-edit-form`, either re-evaluate the form via `repl-eval` or call `load-system` to reload from disk.
 
@@ -148,7 +151,7 @@ the text a client actually renders.)
 - `name_pattern="^my-function$"`: expand forms whose definition name matches
 - `content_pattern="error"`: expand forms whose body matches the pattern
 - `collapsed=false`: full content (only when necessary; offset/limit are in lines)
-- Use `fs-read-file` only for non-Lisp files (README, JSON, YAML, config). Note: `fs-read-file` offset/limit are in characters, not lines
+- Use `fs-read-file` only for non-Lisp files (README, JSON, YAML, config). Note: `fs-read-file` offset/limit are in characters, not lines; when text is left past the window the result ends with a `[TRUNCATED: … Use offset=K to read more.]` line
 
 ## REPL Evaluation
 
@@ -169,8 +172,10 @@ Use `repl-eval` for testing expressions, inspecting state, and verifying edits. 
 1. **Reproduce** via `repl-eval`. On error, the backtrace in the response text lists,
    under each frame, its locals as `NAME = VALUE`:
    - `condition_type`, `message`, `restarts` head the block
-   - `frames`: stack frames with function names, source locations, local variables
-   - Locals include `[object-id: N]` for non-primitives (drill down via `inspect-object`)
+   - `frames`: the frames of the evaluated code, from the one that signalled down to the
+     form itself, with function names, source locations, local variables; a recursion is
+     shown as its first and last calls, and SBCL's own frames as one line of names
+   - Locals include `[object-id: ID]` for non-primitives (drill down via `inspect-object`)
    - Local capture requires `(declare (optimize (debug 3)))` in the function; without it
      the frame is listed with no locals under it
    - At most 10 locals per frame are listed; the rest are counted, and a value
@@ -183,8 +188,8 @@ Use `repl-eval` for testing expressions, inspecting state, and verifying edits. 
    written out under the local instead of only its printed form, which is often enough to skip
    the `inspect-object` round-trip. A child that `locals_preview_max_depth` reached is
    expanded under its own row too, so raising the depth shows more here and not only in
-   the JSON. `locals_preview_skip_internal` (default true) skips CL-MCP/SBCL/ASDF
-   infrastructure frames when counting which frames qualify.
+   the JSON. `locals_preview_skip_internal` (default true) skips SBCL's own frames when
+   counting which frames qualify.
 
 3. **Analyze**: `code-find-references` for usage analysis, `lisp-check-parens` for syntax issues, `code-describe` to verify signatures.
 
@@ -192,13 +197,15 @@ Use `repl-eval` for testing expressions, inspecting state, and verifying edits. 
 
 ## Testing
 
-**Preferred: `run-tests` tool** for structured Rove/FiveAM results (pass/fail counts, failure details).
+**Preferred: `run-tests` tool** for structured Rove/FiveAM/prove results (pass/fail counts, failure details).
 - Run system: `{"system": "my-system/tests"}`
-- Run single test: `{"system": "my-system/tests", "test": "my-system/tests::my-specific-test"}` (package must be loaded first)
+- Run single test: `{"system": "my-system/tests", "test": "my-system/tests::my-specific-test"}` (`run-tests` reloads `system` before resolving the name, so the test's package needs no separate loading)
 - Run selected tests: `{"system": "my-system/tests", "tests": ["my-system/tests::first-test", "my-system/tests::second-test"]}`
 - Framework is detected from the test system's own `:depends-on`; override with `{"system": "my-system/tests", "framework": "fiveam"}`
-- A `⚠ NO TESTS RAN` summary means the run completed but executed nothing — check the system name and any `tests` selection before reading it as success
-- Failure details: `failed_tests` array with `test_name`, `description`, `form`, `values`, `reason`, `source`
+- The summary's first line is the verdict, also given as the `verdict` field; a client that shows the structured result instead of the text finds the text in `summary` (which also holds `debug_output`). Anything but `✓ PASS` (`verdict: "pass"`) is not a clean pass, and a pass may still list skipped tests
+- A `⚠ NO TESTS RAN` summary (`no-tests-ran`) means the run completed but executed nothing — check the system name and any `tests` selection before reading it as success
+- A `⚠ RAN, RESULT UNKNOWN` summary (`result-unknown`) is the ASDF fallback's: it cannot count, so read the tail of the runner's stdout printed under it for the verdict
+- Failure details: `failed_tests` array with `test_name`, `description`, `form`, `values`, `reason`, `source`. The summary text details only the first 10 failures (a field over 1000 characters cut at its middle) and lists the tests the rest come from, each with an `[object-id: …]`: `inspect-object` it to read that test's failures whole. `structuredContent` carries `failures_index` instead of `failed_tests`
 - Response includes `stdout`/`stderr` fields (structured data only, NOT shown in summary text)
 - **Print debugging**: `format t` output goes to `stdout` (not visible in summary). To see debug prints in the summary, write to `*test-debug-output*`:
   ```lisp
@@ -226,12 +233,14 @@ Use `repl-eval` for testing expressions, inspecting state, and verifying edits. 
   ```
   To avoid this, define restarts with **keyword** names (`:return-nil`) in library code.
 
-**Pre-PR**: `(asdf:compile-system :my-system :force t)` to catch warnings from all file changes, then run full suite.
+**Pre-PR**: `(asdf:compile-system :my-system :force t)` to catch warnings from all file changes, then run full suite. For a package-inferred system use `:force :all` instead: there `:force t` recompiles nothing, because the work is in its per-file subsystems, which only `:force :all` reaches.
 
 ## Troubleshooting
 
 ### "Project root is not set"
 Call `fs-set-project-root` with your working directory, or set `MCP_PROJECT_ROOT` env var.
+The root belongs to the session: a new session -- after a reconnect, for instance --
+does not inherit one an earlier session set; without `MCP_PROJECT_ROOT` it starts with none.
 
 ### "Symbol not found"
 - System not loaded -> `load-system`
@@ -268,7 +277,9 @@ hand, and write the whole file back with `fs-write-file` with
 the error message prints that path) (it refuses to overwrite an existing `.lisp` file
 otherwise, and the flag never applies to a file that parses). If the file only looks
 broken because it uses custom reader syntax such as `#?"..."`, pass the `readtable`
-parameter to `lisp-edit-form` instead.
+parameter to `lisp-edit-form` instead. A `#<` pasted from printed output (`#<HASH-TABLE
+...>`) in a file that declares no readtable is no custom syntax: no readtable reads it, so
+the same whole-file rewrite applies, and the error names its line and column.
 
 ### lisp-macroexpand returns "NOT EXPANDED" or a package error
 - The macro must be **defined in the worker image**, not just present on disk. Run
@@ -281,6 +292,7 @@ parameter to `lisp-edit-form` instead.
 - `sub_form` cannot be combined with `readtable` (a custom readtable forces the standard CL
   reader, which does not record sub-form positions), nor with `code` (there is no enclosing
   form to search in).
-- `level: "all"` can produce very large output; `loop` and `defun` expand down to special
-  forms. Start with the default `once`.
+- `level: "all"` can produce very large output: nested macros such as `loop` expand down to
+  special forms (a `defun` itself stays a `defun`), and it stops after 1000 expansions. Start
+  with the default `once`.
 - Expanding runs the macro's expander function, i.e. arbitrary code, in the worker process.

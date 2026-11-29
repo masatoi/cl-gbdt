@@ -63,14 +63,32 @@ for. A separate scan here would double a per-iteration cost purely for diagnosti
            :given (list :gradient (%array-shape grad) :hessian (%array-shape hess))))
   (values))
 
+(defun %ratio-to-single-float (value)
+  "Round the ratio VALUE directly to binary32, including subnormal values."
+  (let ((magnitude (abs value)))
+    (when (> magnitude (rational most-positive-single-float))
+      (return-from %ratio-to-single-float (coerce value 'single-float)))
+    ;; Subnormals all have the spacing of the smallest normal number.
+    (let* ((normal-magnitude (max magnitude (rational least-positive-normalized-single-float)))
+           (exponent (- (integer-length (numerator normal-magnitude))
+                        (integer-length (denominator normal-magnitude)))))
+      ;; Locate the power of two at the bottom of this exponent range.
+      (when (< normal-magnitude (expt 2 exponent))
+        (decf exponent))
+      (let* ((step-exponent (- (1+ exponent) (float-digits 1f0)))
+             (units (round magnitude (expt 2 step-exponent)))
+             (rounded (scale-float (float units 1f0) step-exponent)))
+        (if (minusp value) (- rounded) rounded)))))
+
 (defun objective-single-float (value)
   "Return VALUE as a `single-float', signalling `unsupported-element-type' unless it is a
 real.
 
 The portable guarantee covers a real no larger in magnitude than `most-positive-single-float':
-it comes back as the nearest `single-float', subnormals included. A real beyond that has no
-single-float to become, and what `coerce' then does is decided by the floating-point traps in
-force, not by this function: an infinity where `:overflow' is masked -- which includes every
+it comes back as the nearest `single-float', subnormals included. Ratios are rounded from
+their exact value because SBCL 2.5.0 can coerce a ratio just above a midpoint to the lower
+float. Beyond the single-float range the result of `coerce' depends on the floating-point
+traps in force: an infinity where `:overflow' is masked -- which includes every
 call `train' makes, inside `with-foreign-float-traps-masked' -- and `floating-point-overflow'
 where it is trapped, as SBCL does by default on x86-64 outside that mask. specs/objective.lisp
 states the same boundary as its contract's `:pre'.
@@ -91,7 +109,9 @@ foreign buffers exist -- `cffi:with-foreign-objects' has allocated them -- but b
 library has been called at all, and that allocation is unwound with everything else."
   (unless (realp value)
     (error 'unsupported-element-type :given (type-of value)))
-  (coerce value 'single-float))
+  (if (typep value 'ratio)
+      (%ratio-to-single-float value)
+      (coerce value 'single-float)))
 
 (defparameter *objective-parameter-names*
   '("objective" "objective_type" "app" "application" "loss")

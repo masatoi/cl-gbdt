@@ -81,8 +81,12 @@
 (format t "~&==> ~A~%" *system*)
 (ql:quickload *system* :silent t)
 
-(let* ((passed (rove:run *system*))
-       (names (loaded-library-names))
-       (libraries-ok (check-foreign-libraries *system* names)))
-  (format t "~&foreign libraries open: ~S~%" names)
-  (uiop:quit (if (and passed libraries-ok) 0 1)))
+(multiple-value-bind (passed results) (rove:run *system*)
+  (let* ((names (loaded-library-names))
+         (libraries-ok (check-foreign-libraries *system* names)))
+    (format t "~&foreign libraries open: ~S~%" names)
+    ;; Rove can return T and an empty system result when it discovers no test files.
+    (when (and passed (not (some #'rove:passed-tests results)))
+      (format *error-output* "~&FAIL: Rove discovered no test files for ~A.~%" *system*)
+      (uiop:quit 1))
+    (uiop:quit (if (and passed libraries-ok) 0 1))))
