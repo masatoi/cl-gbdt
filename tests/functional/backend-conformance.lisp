@@ -4,8 +4,8 @@
   (:use #:cl #:rove)
   (:import-from #:cl-gbdt)
   (:import-from #:cl-gbdt/conformance)
-  (:import-from #:cl-gbdt/lightgbm/unified)
-  (:import-from #:cl-gbdt/xgboost/unified)
+  (:import-from #:cl-gbdt/src/lightgbm/unified)
+  (:import-from #:cl-gbdt/src/xgboost/unified)
   (:import-from #:cl-gbdt/tests/functional/support #:with-backend-library))
 
 (in-package #:cl-gbdt/tests/functional/backend-conformance)
