@@ -664,7 +664,8 @@ log-loss metric on the validation set at index 1 -- or NIL when REPORT has no su
                                (:pathname path :type (getf fixture :model-file-type))
                              (ok (and (equal path (cl-gbdt:save-model booster path
                                                                         :num-iteration :best))
-                                      (cl-gbdt:with-booster (reloaded (cl-gbdt:load-model backend path))
+                                      (cl-gbdt:with-booster
+                                          (reloaded (cl-gbdt:load-model backend path))
                                         (predictions-agree-p (cl-gbdt:predict reloaded matrix)
                                                              selected)))))
                            (ok (predictions-agree-p (cl-gbdt:predict booster matrix) full))))
