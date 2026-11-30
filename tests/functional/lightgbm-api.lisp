@@ -272,6 +272,28 @@ two groups.")
                        (format nil "predictions: ~S" predictions))))))
         (cl-gbdt:close-backend backend)))))
 
+(deftest lightgbm-api-ranking-weights-are-per-row
+  (with-backend-library (:lightgbm)
+    (cl-gbdt:with-backend (backend (cl-gbdt:open-backend :lightgbm))
+      (flet ((dataset-with-weights (weights)
+               (cl-gbdt:make-dataset backend *ranking-matrix* :label *ranking-labels*
+                                     :group *ranking-group* :weight weights
+                                     :parameters *dataset-parameters*)))
+        (testing "one weight per row trains and predicts"
+          (cl-gbdt:with-dataset
+              (dataset (dataset-with-weights #(1.0 1.0 1.0 1.0 2.0 2.0 2.0 2.0)))
+            (cl-gbdt:with-booster
+                (booster (cl-gbdt:train backend dataset :num-rounds 2
+                                       :parameters '(:objective "lambdarank" :num-leaves 4
+                                                     :min-data-in-leaf 1 :min-data-in-bin 1
+                                                     :num-threads 1 :verbose -1)))
+              (ok (equal '(8 1)
+                         (array-dimensions (cl-gbdt:predict booster *ranking-matrix*)))))))
+        (testing "one weight per query is rejected at dataset creation"
+          (ok (signals (cl-gbdt:with-dataset (dataset (dataset-with-weights #(1.0 2.0)))
+                         (cl-gbdt:dataset-num-rows dataset))
+                       'cl-gbdt:foreign-call-error)))))))
+
 ;;; Mutation testing on the round trip above found that `free-dataset' could be replaced
 ;;; with a no-op and every assertion stayed green: nothing there frees explicitly, nothing
 ;;; double-frees, and the leak finalizer only reports on collection -- which a short-lived

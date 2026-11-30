@@ -302,6 +302,28 @@ two groups.")
                        (format nil "predictions: ~S" predictions))))))
         (cl-gbdt:close-backend backend)))))
 
+(deftest xgboost-api-ranking-weights-are-per-query
+  (with-backend-library (:xgboost)
+    (cl-gbdt:with-backend (backend (cl-gbdt:open-backend :xgboost))
+      (flet ((dataset-with-weights (weights)
+               (cl-gbdt:make-dataset backend *ranking-matrix* :label *ranking-labels*
+                                     :group *ranking-group* :weight weights))
+             (train-ranker (dataset)
+               (cl-gbdt:train backend dataset :num-rounds 2
+                              :parameters '(:objective "rank:pairwise" :max-depth 1
+                                            :min-child-weight 0 :nthread 1 :verbosity 0))))
+        (testing "one weight per query trains and predicts"
+          (cl-gbdt:with-dataset (dataset (dataset-with-weights #(1.0 2.0)))
+            (cl-gbdt:with-booster (booster (train-ranker dataset))
+              (ok (equal '(8 1)
+                         (array-dimensions (cl-gbdt:predict booster *ranking-matrix*)))))))
+        (testing "one weight per row is rejected after the ranking objective is set"
+          (cl-gbdt:with-dataset
+              (dataset (dataset-with-weights #(1.0 1.0 1.0 1.0 2.0 2.0 2.0 2.0)))
+            (ok (signals (cl-gbdt:with-booster (booster (train-ranker dataset))
+                           booster)
+                         'cl-gbdt:foreign-call-error))))))))
+
 ;;; Mutation testing on the LightGBM branch's analogous round trip found that
 ;;; `free-dataset' could be replaced with a no-op and every assertion stayed green --
 ;;; see tests/functional/lightgbm-api.lisp's commentary above its own version of this
