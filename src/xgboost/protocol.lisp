@@ -62,7 +62,9 @@
                 #:backend-name
                 #:backend-supports-p)
   (:import-from #:cl-gbdt/src/protocol
+                #:task-parameters
                 #:make-dataset
+                #:make-validation-dataset
                 #:dataset-num-rows
                 #:dataset-num-features
                 #:free-dataset
@@ -296,6 +298,23 @@ caller passed."
 ;;; ---------------------------------------------------------------------------
 ;;; Datasets
 
+(defmethod task-parameters ((backend xgboost-backend) task &key num-classes)
+  (declare (ignore backend))
+  (with-foreign-float-traps-masked
+    (ecase task
+      (:regression
+       (values (list :objective "reg:squarederror" :eval-metric "rmse")
+               "rmse" :lower-is-better))
+      (:binary-classification
+       (values (list :objective "binary:logistic" :eval-metric "logloss")
+               "logloss" :lower-is-better))
+      (:multiclass-classification
+       (values (list :objective "multi:softprob" :eval-metric "mlogloss" :num-class num-classes)
+               "mlogloss" :lower-is-better))
+      (:ranking
+       (values (list :objective "rank:ndcg" :eval-metric "ndcg@10")
+               "ndcg@10" :higher-is-better)))))
+
 (defmethod make-dataset ((backend xgboost-backend) matrix
                           &key label weight group feature-names parameters reference missing
                             categorical-features)
@@ -413,6 +432,16 @@ handle's ownership is that function's doing; see its own docstring."
       (create-dataset backend matrix :label label :weight weight :group group
                                      :feature-names feature-names
                                      :missing missing :feature-types feature-types))))
+
+(defmethod make-validation-dataset ((training-dataset xgboost-dataset) matrix
+                                    &key label weight group feature-names parameters
+                                      missing categorical-features)
+  (with-foreign-float-traps-masked
+    (handle-live-pointer training-dataset)
+    (make-dataset (handle-backend training-dataset) matrix
+                  :label label :weight weight :group group :feature-names feature-names
+                  :parameters parameters :missing missing
+                  :categorical-features categorical-features)))
 
 (defmethod dataset-num-rows ((dataset xgboost-dataset))
   "Return DATASET's row count, read via `XGDMatrixNumRow'.
@@ -1164,31 +1193,24 @@ already makes."
 ;;; Persistence
 
 (defmethod save-model ((booster xgboost-booster) path &key num-iteration)
-  "Save BOOSTER's model to PATH via `XGBoosterSaveModel'.
-
-Signals `unsupported-argument' when NUM-ITERATION is supplied: unlike LightGBM's
-`LGBM_BoosterSaveModel', `XGBoosterSaveModel' takes no iteration limit -- it always
-saves every boosted round -- and silently ignoring the argument would be exactly the
-failure mode `unsupported-argument' exists to prevent, per `%check-unsupported'. :BEST is
-resolved by `%resolve-best-num-iteration' first, into an integer, which then meets this
-same check exactly as an explicit integer would -- not special-cased around it. A caller
-who wants a file that stops at the best iteration slices to it first with
-`cl-gbdt/xgboost:slice-model' and saves the slice instead.
-
-Returns PATH.
-
-The procedure is Layer 1 and lives in `cl-gbdt/src/xgboost/api''s `save-model', which takes no
-:NUM-ITERATION at all. What is left here is the refusal above, which exists because the
-unified API promised a portable argument LightGBM honours and this library has no route for."
+  "Save BOOSTER's model to PATH and return PATH.
+Slice through the recorded best round for :BEST, and free the temporary booster
+even if writing the file fails. Explicit integer limits signal `unsupported-argument'."
   (with-foreign-float-traps-masked
-    (let ((resolved (%resolve-best-num-iteration booster num-iteration
-                                                  "save-model's :num-iteration")))
-      (%check-unsupported
-       (handle-backend booster) "save-model's :num-iteration" resolved
-       "XGBoosterSaveModel has no iteration limit; every boosted round is saved"))
-    ;; Named in full, not imported, and not recursion -- see `update-one-iteration' above,
-    ;; which faces the same doubled name for the same reason.
-    (cl-gbdt/src/xgboost/api:save-model booster path)))
+    (case num-iteration
+      (:best
+       (handle-live-pointer booster)
+       (let* ((end (%resolve-best-num-iteration booster num-iteration
+                                                "save-model's :num-iteration"))
+              (slice (cl-gbdt/src/xgboost/api:slice-model booster :end end)))
+         (unwind-protect
+              (cl-gbdt/src/xgboost/api:save-model slice path)
+           (cl-gbdt/src/xgboost/api:free-booster slice))))
+      ((nil) (cl-gbdt/src/xgboost/api:save-model booster path))
+      (otherwise
+       (%check-unsupported
+        (handle-backend booster) "save-model's :num-iteration" num-iteration
+        "XGBoosterSaveModel has no iteration limit; every boosted round is saved")))))
 
 (defmethod load-model ((backend xgboost-backend) path)
   "Load an XGBoost model from PATH and return a new booster.
@@ -1220,10 +1242,8 @@ two-call construction, the ownership window and the backend guard now live."
   "Return BOOSTER's model as a JSON string via `XGBoosterSaveModelToBuffer'.
 
 Signals `unsupported-argument' when NUM-ITERATION is supplied: `XGBoosterSaveModelToBuffer''s
-config JSON has no iteration-limiting key, only `\"format\"' -- see `save-model' for the
-same guard on the sibling entry point, and for why silently ignoring it is not an option.
-:BEST is resolved by `%resolve-best-num-iteration' first, into an integer, which then
-meets this same check exactly as an explicit integer would.
+config JSON has no iteration-limiting key. :BEST is resolved by
+`%resolve-best-num-iteration' first, then refused like an explicit integer.
 
 `out_dptr' is XGBoost's own memory, copied out via `foreign-string-to-lisp' with an
 explicit `:count' from `out_len' rather than trusted to be null-terminated at the right

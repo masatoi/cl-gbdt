@@ -28,28 +28,6 @@
         (setf (aref x i j) (coerce value 'double-float))))
     (values x y)))
 
-(defun params (dataset backend)
-  (ecase backend
-    (:lightgbm
-     (append '(:num-threads 1 :verbosity -1 :learning-rate 0.05 :num-leaves 15
-               :min-data-in-leaf 5 :feature-fraction 1.0 :seed 42)
-             (ecase dataset
-               (:iris '(:objective "multiclass" :num-class 3 :metric "multi_logloss"))
-               (:breast-cancer '(:objective "binary" :metric "binary_logloss"))
-               (:diabetes '(:objective "regression" :metric "l2")))))
-    (:xgboost
-     (append '(:nthread 1 :verbosity 0 :eta 0.05 :max-depth 3 :seed 42)
-             (ecase dataset
-               (:iris '(:objective "multi:softprob" :num-class 3 :eval-metric "mlogloss"))
-               (:breast-cancer '(:objective "binary:logistic" :eval-metric "logloss"))
-               (:diabetes '(:objective "reg:squarederror" :eval-metric "rmse")))))))
-
-(defun metric-name (dataset backend)
-  (ecase dataset
-    (:iris (ecase backend (:lightgbm "multi_logloss") (:xgboost "mlogloss")))
-    (:breast-cancer (ecase backend (:lightgbm "binary_logloss") (:xgboost "logloss")))
-    (:diabetes (ecase backend (:lightgbm "l2") (:xgboost "rmse")))))
-
 (defun class-prediction (prediction row classes)
   (if (= classes 2)
       (if (>= (aref prediction row 0) 0.5d0) 1 0)
@@ -139,7 +117,7 @@
         (dotimes (k (array-total-size x))
           (setf (row-major-aref permuted k) (row-major-aref x k)))
         (dotimes (i n) (setf (aref permuted i j) (aref x (aref permutation i) j)))
-        (let ((changed (cl-gbdt:predict booster permuted :num-iteration :best)))
+        (let ((changed (cl-gbdt:predict booster permuted)))
           (push (cons (nth j names) (- (loss dataset y changed) baseline)) scores))))
     (setf scores (sort scores #'> :key #'cdr))
     (format t "  permutation importance: increase in ~A, one fixed shuffle (top 5):~%"
@@ -147,46 +125,56 @@
     (loop for (name . score) in scores for i below 5 do
       (format t "    ~A: ~,5F~%" name score))))
 
-(defun run-example (dataset backend splits)
-  (let ((classes (ecase dataset (:iris 3) (:breast-cancer 2) (:diabetes nil))))
+(defun run-example (dataset backend-name splits)
+  (let ((classes (ecase dataset (:iris 3) (:breast-cancer 2) (:diabetes nil)))
+        (task (ecase dataset
+                (:iris :multiclass-classification)
+                (:breast-cancer :binary-classification)
+                (:diabetes :regression))))
     (when classes
       ;; Check the original values before converting labels to single floats.
       (dolist (split '(:train :valid :test))
-        (validate-class-labels (map 'vector #'first (getf splits split)) classes))))
-  (multiple-value-bind (train-x train-y) (rows->arrays (getf splits :train))
-    (multiple-value-bind (valid-x valid-y) (rows->arrays (getf splits :valid))
-      (multiple-value-bind (test-x test-y) (rows->arrays (getf splits :test))
-        (format t "~%== ~A / ~A ==~%" dataset backend)
-        (format t "  rows train/valid/test = ~D/~D/~D, features=~D~%"
-                (length train-y) (length valid-y) (length test-y) (array-dimension train-x 1))
-        (cl-gbdt:with-backend (be (cl-gbdt:open-backend backend))
-          (cl-gbdt:with-dataset (train-set (cl-gbdt:make-dataset be train-x :label train-y))
-            ;; LightGBM requires validation datasets to share the training bin mapper.
-            (cl-gbdt:with-dataset (valid-set
-                                    (if (eq backend :lightgbm)
-                                        (cl-gbdt:make-dataset be valid-x :label valid-y
-                                                              :reference train-set)
-                                        (cl-gbdt:make-dataset be valid-x :label valid-y)))
-              (multiple-value-bind (booster report)
-                  (cl-gbdt:train be train-set :num-rounds 250
-                    :valid-sets (list (cons "validation" valid-set))
-                    :early-stopping (list :metric (metric-name dataset backend)
-                                          :dataset "validation"
-                                          :direction :lower-is-better :rounds 20)
-                    :parameters (params dataset backend))
-                (unwind-protect
-                     (let ((predictions (cl-gbdt:predict booster test-x :num-iteration :best)))
-                       (format t "  iterations=~D best-iteration=~D stopped-early=~S~%"
-                               (cl-gbdt:training-report-num-rounds report)
-                               (cl-gbdt:training-report-best-iteration report)
-                               (cl-gbdt:training-report-early-stopped-p report))
-                       (ecase dataset
-                         (:iris (evaluate-classification train-y test-y predictions 3))
-                         (:breast-cancer (evaluate-classification train-y test-y predictions 2))
-                         (:diabetes (evaluate-regression train-y test-y predictions)))
-                       (show-permutation-importance dataset booster test-x test-y
-                                                    (getf splits :feature-names) predictions))
-                  (cl-gbdt:free-booster booster))))))))))
+        (validate-class-labels (map 'vector #'first (getf splits split)) classes)))
+    (multiple-value-bind (train-x train-y) (rows->arrays (getf splits :train))
+      (multiple-value-bind (valid-x valid-y) (rows->arrays (getf splits :valid))
+        (multiple-value-bind (test-x test-y) (rows->arrays (getf splits :test))
+          (cl-gbdt:with-backend (backend (cl-gbdt:open-backend backend-name))
+            (format t "~%== ~A / ~A ==~%" dataset (cl-gbdt:backend-name backend))
+            (format t "  rows train/valid/test = ~D/~D/~D, features=~D~%"
+                    (length train-y) (length valid-y) (length test-y) (array-dimension train-x 1))
+            (multiple-value-bind (settings metric direction)
+                (if (eq task :multiclass-classification)
+                    (cl-gbdt:task-parameters backend task :num-classes classes)
+                    (cl-gbdt:task-parameters backend task))
+              (cl-gbdt:with-dataset
+                  (train-set (cl-gbdt:make-dataset backend train-x :label train-y))
+                (cl-gbdt:with-dataset
+                    (valid-set (cl-gbdt:make-validation-dataset train-set valid-x :label valid-y))
+                  (multiple-value-bind (booster report)
+                      (cl-gbdt:train backend train-set :num-rounds 250
+                                     :valid-sets (list (cons "validation" valid-set))
+                                     :early-stopping (list :metric metric :dataset "validation"
+                                                           :direction direction :rounds 20)
+                                     :parameters (append settings
+                                                         '(:nthread 1 :verbosity 0 :seed 42
+                                                           :learning-rate 0.05 :max-depth 3)))
+                    (unwind-protect
+                         (uiop:with-temporary-file (:pathname model-path :type "ubj")
+                           (cl-gbdt:save-model booster model-path :num-iteration :best)
+                           (cl-gbdt:with-booster
+                               (saved-model (cl-gbdt:load-model backend model-path))
+                             (let ((predictions (cl-gbdt:predict saved-model test-x)))
+                               (format t "  iterations=~D best-iteration=~D stopped-early=~S~%"
+                                       (cl-gbdt:training-report-num-rounds report)
+                                       (cl-gbdt:training-report-best-iteration report)
+                                       (cl-gbdt:training-report-early-stopped-p report))
+                               (if classes
+                                   (evaluate-classification train-y test-y predictions classes)
+                                   (evaluate-regression train-y test-y predictions))
+                               (show-permutation-importance dataset saved-model test-x test-y
+                                                            (getf splits :feature-names)
+                                                            predictions))))
+                      (cl-gbdt:free-booster booster))))))))))))
 
 (let ((*root* (uiop:pathname-directory-pathname *load-truename*)))
   (cl-gbdt-toy-state:call-with-analysis

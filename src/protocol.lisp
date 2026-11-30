@@ -1,6 +1,6 @@
 ;;;; protocol.lisp --- Generic functions of the unified API.
 ;;;;
-;;;; Declarations only. Methods are added by the individual backend systems.
+;;;; Backend systems add the methods that use their shared libraries.
 ;;;;
 ;;;; Both backends take string key/value parameters, so a plist is accepted and
 ;;;; stringified. Backend-specific parameters pass through untouched; differences
@@ -11,8 +11,10 @@
   (:import-from #:alexandria #:parse-body)
   (:import-from #:cl-gbdt/src/backend #:backend #:backend-name #:close-backend)
   (:import-from #:cl-gbdt/src/handle #:dataset #:booster #:handle-backend)
-  (:import-from #:cl-gbdt/src/conditions #:backend-methods-not-loaded)
-  (:export #:make-dataset
+  (:import-from #:cl-gbdt/src/conditions #:backend-methods-not-loaded #:unsupported-argument)
+  (:export #:task-parameters
+           #:make-dataset
+           #:make-validation-dataset
            #:dataset-num-rows
            #:dataset-num-features
            #:train
@@ -30,6 +32,20 @@
            #:with-backend))
 
 (in-package #:cl-gbdt/src/protocol)
+
+(defgeneric task-parameters (backend task &key num-classes)
+  (:documentation "Return a fresh native training parameter plist for TASK on BACKEND.
+The second and third values are its reported metric name and its early-stopping direction.
+
+TASK is one of `:regression' (squared error and RMSE), `:binary-classification'
+(logistic objective and log loss), `:multiclass-classification' (softmax
+probabilities and multiclass log loss), or `:ranking' (grouped LambdaRank and
+NDCG@10). Only `:multiclass-classification' takes NUM-CLASSES, an integer at least 2.
+An invalid task or class count signals `unsupported-argument'.
+
+Pass the first value to `train' as :PARAMETERS. Append native tuning parameters
+with distinct keys to add settings. To use a different objective or metric, supply
+the native parameters and early-stopping settings directly."))
 
 (defgeneric make-dataset (backend matrix
                            &key label weight group feature-names parameters reference
@@ -159,6 +175,17 @@ comparable, and LightGBM, for example, rejects LGBM_BoosterAddValidData outright
 the bin mappers differ.
 
 Free the result with `free-dataset' or wrap it in `with-dataset'."))
+
+(defgeneric make-validation-dataset (training-dataset matrix
+                                     &key label weight group feature-names parameters
+                                       missing categorical-features)
+  (:documentation "Build a validation dataset from MATRIX for a live TRAINING-DATASET.
+Use the training dataset's backend. On LightGBM, align its bins with TRAINING-DATASET.
+On XGBoost, construct a separate DMatrix on the same backend.
+
+The keyword arguments have the same meaning and backend restrictions as in
+`make-dataset'. Supply validation labels and, for ranking, its own query group sizes.
+Free the returned dataset with `free-dataset' or use `with-dataset'."))
 
 (defgeneric dataset-num-rows (dataset)
   (:documentation "Return the number of rows in DATASET."))
@@ -579,17 +606,17 @@ therefore answer `:prediction-shape' true, and on this one the keyword says the 
 present rather than that the library said anything."))
 
 (defgeneric save-model (booster path &key num-iteration)
-  (:documentation "Save BOOSTER's model to PATH.
+  (:documentation "Save BOOSTER's model to PATH and return PATH.
 
-NUM-ITERATION limits how many boosted rounds are saved on LightGBM: nil means all of
-them, an integer that many, and `:best' resolves to BOOSTER's own `booster-best-iteration'
-first -- see `predict' for exactly when that resolution itself signals
-`unsupported-argument'. XGBoost has no such limit at all -- `XGBoosterSaveModel' always
-saves every round -- so supplying NUM-ITERATION there signals `unsupported-argument'
-whether it is an explicit integer or `:best' resolved to one; nothing about `:best' is
-special-cased around that check. A caller who wants an XGBoost model file that stops at
-the best iteration slices to it first with `cl-gbdt/xgboost:slice-model' and saves the
-slice instead."))
+NIL saves all rounds. :BEST saves through the recorded `booster-best-iteration'
+inclusive, or signals `unsupported-argument' if there is no recorded best iteration.
+Load the file with the same backend and use the default `predict' to predict with
+the saved rounds.
+
+LightGBM also accepts an explicit integer limit. XGBoost signals
+`unsupported-argument' for an integer limit. Its :BEST support uses model slicing
+and signals `capability-unavailable' if the library cannot slice. Saving does not
+modify BOOSTER."))
 
 (defgeneric load-model (backend path)
   (:documentation "Load a model from PATH and return a BACKEND booster."))
@@ -597,10 +624,9 @@ slice instead."))
 (defgeneric model-to-string (booster &key num-iteration)
   (:documentation "Return BOOSTER's model as a string.
 
-NUM-ITERATION behaves as it does for `save-model', `:best' included: LightGBM honors it,
-nil meaning every round; XGBoost has no iteration-limited variant of this call and signals
-`unsupported-argument' when NUM-ITERATION is supplied, an explicit integer or `:best'
-resolved to one alike."))
+NIL includes all rounds. LightGBM accepts an integer limit and :BEST, which
+resolves to `booster-best-iteration' or signals `unsupported-argument' if none
+was recorded. On XGBoost any non-NIL limit signals `unsupported-argument'."))
 
 (defgeneric feature-importance (booster &key kind num-iteration)
   (:documentation "Return BOOSTER's feature importances as `(simple-array double-float (*))'.
@@ -726,6 +752,24 @@ rather than signalling anything catchable -- see `docs/user-guide/threads.md'.")
 ;;; which is also what every concrete method declares -- and moves the set of accepted
 ;;; keywords nowhere. Adding a keyword to one of these generics means adding it here too.
 
+(defmethod task-parameters :before ((backend backend) task &key (num-classes nil num-classes-p))
+  (unless (member task '(:regression :binary-classification :multiclass-classification :ranking))
+    (error 'unsupported-argument :backend (backend-name backend)
+           :argument "task-parameters's task"
+           :reason (format nil "~S is not a supported task" task)))
+  (unless (if (eq task :multiclass-classification)
+              (typep num-classes '(integer 2 *))
+              (not num-classes-p))
+    (error 'unsupported-argument :backend (backend-name backend)
+           :argument "task-parameters's :num-classes"
+           :reason "only multiclass classification takes a class count, an integer at least 2")))
+
+(defmethod task-parameters ((backend backend) task &key num-classes)
+  "Signal when BACKEND's unified API methods are unavailable."
+  (declare (ignore task num-classes))
+  (error 'backend-methods-not-loaded
+         :backend (backend-name backend) :generic-function 'task-parameters))
+
 (defmethod make-dataset ((backend backend) matrix
                          &key label weight group feature-names parameters reference missing
                            categorical-features)
@@ -759,6 +803,15 @@ through this generic at all."
   (declare (ignore path))
   (error 'backend-methods-not-loaded
          :backend (backend-name backend) :generic-function 'load-model))
+
+(defmethod make-validation-dataset ((training-dataset dataset) matrix
+                                    &key label weight group feature-names parameters
+                                      missing categorical-features)
+  (declare (ignore matrix label weight group feature-names parameters missing
+                   categorical-features))
+  (error 'backend-methods-not-loaded
+         :backend (backend-name (handle-backend training-dataset))
+         :generic-function 'make-validation-dataset))
 
 (defmethod dataset-num-rows ((dataset dataset))
   "Fallback for a DATASET whose backend's unified-API methods are not loaded: signals

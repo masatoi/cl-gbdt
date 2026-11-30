@@ -56,7 +56,9 @@
                 #:backend-name
                 #:backend-supports-p)
   (:import-from #:cl-gbdt/src/protocol
+                #:task-parameters
                 #:make-dataset
+                #:make-validation-dataset
                 #:dataset-num-rows
                 #:dataset-num-features
                 #:free-dataset
@@ -362,6 +364,23 @@ caller passed."
 ;;; ---------------------------------------------------------------------------
 ;;; Datasets
 
+(defmethod task-parameters ((backend lightgbm-backend) task &key num-classes)
+  (declare (ignore backend))
+  (with-foreign-float-traps-masked
+    (ecase task
+      (:regression
+       (values (list :objective "regression" :metric "rmse")
+               "rmse" :lower-is-better))
+      (:binary-classification
+       (values (list :objective "binary" :metric "binary_logloss")
+               "binary_logloss" :lower-is-better))
+      (:multiclass-classification
+       (values (list :objective "multiclass" :metric "multi_logloss" :num-class num-classes)
+               "multi_logloss" :lower-is-better))
+      (:ranking
+       (values (list :objective "lambdarank" :metric "ndcg" :eval-at 10)
+               "ndcg@10" :higher-is-better)))))
+
 (defmethod make-dataset ((backend lightgbm-backend) matrix
                           &key label weight group feature-names parameters reference missing
                             categorical-features)
@@ -461,6 +480,15 @@ doing; see its own docstring."
       (create-dataset backend matrix :label label :weight weight :group group
                                      :feature-names feature-names
                                      :parameters parameters :reference reference))))
+
+(defmethod make-validation-dataset ((training-dataset lightgbm-dataset) matrix
+                                    &key label weight group feature-names parameters
+                                      missing categorical-features)
+  (with-foreign-float-traps-masked
+    (make-dataset (handle-backend training-dataset) matrix
+                  :label label :weight weight :group group :feature-names feature-names
+                  :parameters parameters :missing missing
+                  :categorical-features categorical-features :reference training-dataset)))
 
 (defmethod dataset-num-rows ((dataset lightgbm-dataset))
   "Return DATASET's row count, read via `LGBM_DatasetGetNumData'.
@@ -1132,7 +1160,7 @@ duplicating a check the procedure already makes."
 (defmethod save-model ((booster lightgbm-booster) path &key num-iteration)
   "Save BOOSTER's model to PATH via `LGBM_BoosterSaveModel'.
 
-NUM-ITERATION limits how many trees are saved, :BEST resolved by
+NUM-ITERATION limits how many boosting rounds are saved, :BEST resolved by
 `%resolve-best-num-iteration' first; nil saves all of them, which LightGBM spells as 0.
 Returns PATH.
 

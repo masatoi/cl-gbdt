@@ -1,6 +1,67 @@
 # Training
 
-What `train` returns as its training report, and how `:early-stopping` uses it.
+Configure a task, monitor validation and save a model at the best iteration.
+
+## Portable task settings
+
+`task-parameters` takes an open backend and a task keyword. It returns a native
+parameter plist, the metric name reported by that backend, and its early-stopping
+direction. Pass the plist to `train` as `:parameters`. The presets use
+`:metric` on LightGBM and `:eval-metric` on XGBoost.
+
+| Task | LightGBM objective / metric | XGBoost objective / metric | Default `predict` output |
+|---|---|---|---|
+| `:regression` | `regression` / `rmse` | `reg:squarederror` / `rmse` | One predicted target value per row |
+| `:binary-classification` | `binary` / `binary_logloss` | `binary:logistic` / `logloss` | One probability of label 1 per row |
+| `:multiclass-classification` | `multiclass` / `multi_logloss` | `multi:softprob` / `mlogloss` | One probability per class, in class-label order, per row |
+| `:ranking` | `lambdarank` / `ndcg@10` | `rank:ndcg` / `ndcg@10` | One ranking score per row. Higher scores rank first within the query |
+
+Both backends return a two-dimensional prediction array. Supply labels 0 and 1
+for binary classification. For multiclass, pass `:num-classes` to
+`task-parameters` and use integer labels from zero up to that count minus one.
+For ranking, provide each dataset's contiguous query sizes as `:group` and use
+relevance grades supported by both libraries. The reported metric is
+`"ndcg@10"` on both. LightGBM configures it with `:metric "ndcg" :eval-at 10`
+and XGBoost with `:eval-metric "ndcg@10"`. Ranking watches for a higher value.
+The other presets watch for a lower value.
+
+To tune a model, append a plist of native training parameters with keys that do
+not conflict with the preset or its aliases. For example, pass `:num-leaves`
+for LightGBM or `:max-depth` for XGBoost. For a custom choice of objective or
+metric, pass your own `:parameters` and set `:early-stopping` to watch that
+metric. [LightGBM parameters](https://lightgbm.readthedocs.io/en/v4.7.0/Parameters.html) · [XGBoost parameters](https://xgboost.readthedocs.io/en/stable/parameter.html)
+
+`make-validation-dataset` takes the training dataset and the validation
+matrix. It builds a validation dataset on the same backend and shares the
+training bins on LightGBM. It accepts the same options as `make-dataset`
+apart from `:reference`, including the backend restrictions on dataset parameters.
+
+```lisp
+(defun train-and-save-binary (backend-name train-x train-y valid-x valid-y path
+                              &key native-parameters)
+  (cl-gbdt:with-backend (backend (cl-gbdt:open-backend backend-name))
+    (multiple-value-bind (settings metric direction)
+        (cl-gbdt:task-parameters backend :binary-classification)
+      (cl-gbdt:with-dataset
+          (training (cl-gbdt:make-dataset backend train-x :label train-y))
+        (cl-gbdt:with-dataset
+            (validation (cl-gbdt:make-validation-dataset training valid-x :label valid-y))
+          (cl-gbdt:with-booster
+              (booster (cl-gbdt:train backend training
+                                    :num-rounds 100
+                                    :parameters (append settings native-parameters)
+                                    :valid-sets (list (cons "valid" validation))
+                                    :early-stopping (list :dataset "valid" :metric metric
+                                                          :direction direction :rounds 5)))
+            (cl-gbdt:save-model booster path :num-iteration :best)))))))
+```
+
+Choose a path ending in `.ubj` or `.json` for XGBoost. LightGBM writes its
+native text format regardless of extension. Load the file with the corresponding
+backend and call `predict` with its default iteration setting. The bundled toy
+analysis uses this workflow for classification and regression, then evaluates
+each reloaded model on its test split. [Toy datasets example](../../examples/toy-data/README.md)
+
 
 ## Training report
 
@@ -142,151 +203,25 @@ stopping needs the very per-iteration evaluation `:record-history nil` exists to
 reading it costs the same whether one series is watched or every series is recorded, so
 there is no cheaper middle path to offer a caller who asks for both.
 
-The example below builds a validation set from the training labels *inverted*, which is a
-doc-only trick to force the watched metric to worsen from the very first iteration and
-provoke a stop within a handful of rounds -- never something a real validation set is built
-from. It also demonstrates [`:num-iteration :best`](#num-iteration-best), covered right
-after, in the same run: `predict`, `save-model` and `model-to-string` accept `:best`
-wherever they accept `:num-iteration`, an additional value alongside `NIL` (every round)
-and an explicit integer, never a new default. `:best` resolves to the booster's own
-`booster-best-iteration` before anything else runs, and a booster with no best iteration to
-resolve against signals `unsupported-argument` -- see that section for the full contract.
-
-```lisp
-(ql:quickload '(:cl-gbdt :cl-gbdt/lightgbm/unified :cl-gbdt/xgboost/unified) :silent t)
-
-(defparameter *es-matrix*
-  (make-array '(8 2) :element-type 'double-float
-                      :initial-contents '((0.0d0 0.0d0) (0.0d0 1.0d0) (0.0d0 2.0d0)
-                                           (0.0d0 3.0d0) (5.0d0 0.0d0) (5.0d0 1.0d0)
-                                           (5.0d0 2.0d0) (5.0d0 3.0d0))))
-(defparameter *es-label*
-  (make-array 8 :element-type 'single-float
-                 :initial-contents '(0.0 0.0 0.0 0.0 1.0 1.0 1.0 1.0)))
-(defparameter *es-inverted-label*
-  (map '(vector single-float) (lambda (x) (- 1.0 x)) *es-label*))
-
-(defun train-early-stopped (backend dataset-parameters booster-parameters metric reference-p)
-  "Return (values BOOSTER REPORT TRAIN-SET VALID-SET). The caller frees all four -- the two
-datasets after BOOSTER, since BOOSTER retains both strongly for its own lifetime, exactly
-the order `with-booster' nested inside `with-dataset' would enforce."
-  (let* ((train-set (apply #'cl-gbdt:make-dataset backend *es-matrix* :label *es-label*
-                            dataset-parameters))
-         (valid-set (apply #'cl-gbdt:make-dataset backend *es-matrix*
-                            :label *es-inverted-label*
-                            (append (when reference-p (list :reference train-set))
-                                    dataset-parameters))))
-    (multiple-value-bind (booster report)
-        (cl-gbdt:train backend train-set :num-rounds 1000
-                        :valid-sets (list (cons "valid" valid-set))
-                        :early-stopping (list :metric metric :dataset "valid"
-                                               :direction :lower-is-better :rounds 3)
-                        :parameters booster-parameters)
-      (values booster report train-set valid-set))))
-
-(let ((lgbm (cl-gbdt:open-backend :lightgbm)))
-  (multiple-value-bind (booster report train-set valid-set)
-      (train-early-stopped lgbm '(:parameters (:min-data-in-leaf 1 :min-data-in-bin 1
-                                                 :verbose -1))
-                            '(:objective "binary" :num-leaves 2 :min-data-in-leaf 1
-                              :min-data-in-bin 1 :verbose -1 :metric "binary_logloss")
-                            "binary_logloss" t)
-    (unwind-protect
-         (progn
-           (format t "LightGBM num-rounds=~S early-stopped-p=~S best-iteration=~S~%"
-                   (cl-gbdt:training-report-num-rounds report)
-                   (cl-gbdt:training-report-early-stopped-p report)
-                   (cl-gbdt:training-report-best-iteration report))
-           (format t "LightGBM predict :num-iteration :best differs from every round: ~S~%"
-                   (not (equalp (cl-gbdt:predict booster *es-matrix*)
-                                 (cl-gbdt:predict booster *es-matrix* :num-iteration :best))))
-           (cl-gbdt:save-model booster "/tmp/lgbm-best.txt" :num-iteration :best)
-           (format t "LightGBM save-model :num-iteration :best wrote /tmp/lgbm-best.txt: ~S~%"
-                   (and (probe-file "/tmp/lgbm-best.txt") t)))
-      (cl-gbdt:free-booster booster)
-      (cl-gbdt:free-dataset valid-set)
-      (cl-gbdt:free-dataset train-set)))
-  (cl-gbdt:close-backend lgbm))
-
-(let ((xgb (cl-gbdt:open-backend :xgboost)))
-  (multiple-value-bind (booster report train-set valid-set)
-      (train-early-stopped xgb '()
-                            '(:objective "binary:logistic" :max-depth 2 :eta 0.5
-                              :verbosity 0 :eval-metric "logloss")
-                            "logloss" nil)
-    (unwind-protect
-         (progn
-           (format t "XGBoost  num-rounds=~S early-stopped-p=~S best-iteration=~S~%"
-                   (cl-gbdt:training-report-num-rounds report)
-                   (cl-gbdt:training-report-early-stopped-p report)
-                   (cl-gbdt:training-report-best-iteration report))
-           ;; XGBoost's save-model asymmetry, unaffected by :best: XGBoosterSaveModel has no
-           ;; iteration limit at all -- it always writes every round -- so :best resolves to
-           ;; an integer first and then meets the exact `unsupported-argument' check an
-           ;; explicit :num-iteration already does. No special case is written around it.
-           (handler-case
-               (cl-gbdt:save-model booster "/tmp/xgb-best.json" :num-iteration :best)
-             (error (c) (format t "XGBoost  save-model :num-iteration :best SIGNALED ~A: ~A~%"
-                                 (type-of c) c)))
-           ;; The escape hatch: slice to the best iteration first, then save the slice, which
-           ;; `save-model' accepts with no :num-iteration at all -- a sliced booster's every
-           ;; round already is the range the caller wanted.
-           (let ((sliced (cl-gbdt/xgboost:slice-model
-                          booster :begin 0 :end (cl-gbdt:booster-best-iteration booster))))
-             (unwind-protect
-                  (progn
-                    (cl-gbdt:save-model sliced "/tmp/xgb-sliced.json")
-                    (format t "XGBoost  slice-model to the best iteration then save-model ~
-                               wrote /tmp/xgb-sliced.json: ~S~%"
-                            (and (probe-file "/tmp/xgb-sliced.json") t)))
-               (cl-gbdt:free-booster sliced))))
-      (cl-gbdt:free-booster booster)
-      (cl-gbdt:free-dataset valid-set)
-      (cl-gbdt:free-dataset train-set)))
-  (cl-gbdt:close-backend xgb))
-```
-
-Output:
-
-```
-LightGBM num-rounds=4 early-stopped-p=T best-iteration=1
-LightGBM predict :num-iteration :best differs from every round: T
-LightGBM save-model :num-iteration :best wrote /tmp/lgbm-best.txt: T
-XGBoost  num-rounds=4 early-stopped-p=T best-iteration=1
-XGBoost  save-model :num-iteration :best SIGNALED UNSUPPORTED-ARGUMENT: save-model's :num-iteration is not supported by XGBOOST: XGBoosterSaveModel has no iteration limit; every boosted round is saved.
-XGBoost  slice-model to the best iteration then save-model wrote /tmp/xgb-sliced.json: T
-```
-
-The LightGBM booster kept fitting the training data for three more rounds after its watched
-validation metric stopped improving at iteration 1, which is why predicting from its best
-iteration alone differs from predicting over the full, unstopped run.
-
 ### `:num-iteration :best`
 
-`predict`, `save-model` and `model-to-string` accept `:best` wherever they accept
-`:num-iteration`, demonstrated together with `:early-stopping` in the example just above --
-an additional value alongside `NIL` (every round) and an explicit integer, never a new
-default: `NIL` keeps meaning "every round" on every booster, including one that has a best
-iteration to resolve `:best` against. `feature-importance` also accepts `:num-iteration` but
-does not accept `:best`; only the three named above do.
+`predict` and `save-model` accept `:num-iteration :best` on both backends.
+They use the booster's recorded `booster-best-iteration`, the same 1-based
+round found in the training report, and include that round. A reloaded model
+saved this way uses the saved rounds when you call `predict` with its default
+`:num-iteration nil`. The original booster still contains every round.
 
-`:best` resolves to the booster's own `booster-best-iteration` -- the same iteration
-`training-report-best-iteration` named when `train` was given `:early-stopping` -- before
-anything else runs: LightGBM's own `:num-iteration` resolution knows only `NIL` and an
-integer, so `:best` must already be one by the time it gets there. A booster with no best
-iteration to resolve against -- never trained with `:early-stopping`, or a run that hit one
-of the two `NIL` cases the previous section describes -- signals `unsupported-argument`:
-the question has no answer for that booster, and this API does not invent one.
+If the booster has no recorded best iteration, `:best` signals
+`unsupported-argument`. This occurs when training had no `:early-stopping`,
+when the watcher recorded no usable score, or when the booster was loaded from
+a model file. To use all available rounds, omit `:num-iteration` or pass `nil`.
 
-**The save-model asymmetry is not smoothed over for `:best`.** LightGBM's `save-model`
-honours `:num-iteration`, `:best` included, and writes a file limited to that many trees.
-XGBoost's `XGBoosterSaveModel` has no iteration limit at all, so `save-model` there already
-signals `unsupported-argument` for any non-`NIL` `:num-iteration`; `:best` resolves to an
-integer first and then meets that exact check, with no special case written around it, as
-the output above shows. The escape hatch is `cl-gbdt/xgboost:slice-model` (see [the
-differences table](backend-differences.md#where-the-two-backends-genuinely-differ) and
-[Backend-specific packages](backends.md#backend-specific-packages)), also shown above: slice
-to the best iteration first, then save the slice.
+LightGBM accepts an explicit integer limit for `save-model` and accepts
+`:best` and integer limits for `model-to-string`. XGBoost accepts only
+`nil` for `model-to-string` and rejects explicit integer limits for
+`save-model`. For `:best`, `save-model` on XGBoost uses a temporary model
+slice and signals `capability-unavailable` if model slicing is unavailable.
+Call `cl-gbdt/xgboost:slice-model` directly to select a specific range.
 
 ### Turning recording off: `:record-history`
 

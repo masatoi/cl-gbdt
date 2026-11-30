@@ -231,8 +231,9 @@ each feature is explained, with the worked example and the measurement behind it
 
 | Feature | Capability | LightGBM | XGBoost | Guide |
 |---|---|---|---|---|
+| Task settings and validation datasets | -- | yes | yes | [Portable task settings](docs/user-guide/training.md#portable-task-settings) |
 | Training report, `:early-stopping` | `:evaluation-history`, `:early-stopping` | yes | yes | [Training report](docs/user-guide/training.md#training-report), [Stopping early](docs/user-guide/training.md#stopping-early-early-stopping) |
-| `:num-iteration :best` | -- | `predict`, `save-model`, `model-to-string` | `predict` only | [`:num-iteration :best`](docs/user-guide/training.md#num-iteration-best) |
+| `:num-iteration :best` | -- | `predict`, `save-model`, `model-to-string` | `predict`, `save-model` | [`:num-iteration :best`](docs/user-guide/training.md#num-iteration-best) |
 | Sparse input (`csr-matrix`) | `:sparse-input` | yes, all four `predict` kinds | yes, `:normal` and `:raw` only | [Sparse input](docs/user-guide/data-and-prediction.md#sparse-input-csr-matrices) |
 | `make-csr-matrix`'s `:implicit-value` | -- | accepts a zero, refuses `:missing` | accepts `:missing`, refuses a zero | [An absent entry is not a zero](docs/user-guide/data-and-prediction.md#an-absent-entry-is-not-a-zero-and-the-two-libraries-disagree-about-it) |
 | `:missing` sentinel | `:missing-value` | **no** -- no such key in its C API | yes | [Missing values](docs/user-guide/data-and-prediction.md#missing-values) |
@@ -283,7 +284,7 @@ which links each row on to the guide that measures it.
 | `make-dataset`'s `:parameters` | Configures the dataset's own binning (`max_bin` and friends) | `unsupported-argument` -- the creation config recognizes none of those keys and silently ignores what it does not know |
 | `:missing`, the missing-value sentinel | `capability-unavailable` for any non-`NIL` value -- the C API has no such key | Supported; the sentinel is a key the creation and prediction configs already read |
 | `predict`'s `:kind` on a `csr-matrix` | All four kinds | `:normal` and `:raw` only -- its CSR entry point is the *inplace* one, which refuses `:contrib` and `:leaf-index` |
-| `save-model`'s `:num-iteration` | Limits how many trees are saved | `unsupported-argument` -- `XGBoosterSaveModel` always saves every round |
+| `save-model`'s `:num-iteration` | Limits how many boosting rounds are saved | `:best` saves a slice through the recorded best round. An integer signals `unsupported-argument` |
 | Model slicing | No counterpart at all; `(backend-supports-p backend :model-slicing)` is `nil` | `cl-gbdt/xgboost:slice-model`, Layer 1 and XGBoost-only: a new booster over a half-open range of the parent's layers |
 | `backend-version` | Always `nil` -- the C API has no version entry point | A `"MAJOR.MINOR.PATCH"` string, e.g. `"3.4.1"` |
 
