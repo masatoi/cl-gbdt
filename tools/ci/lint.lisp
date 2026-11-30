@@ -26,7 +26,8 @@ CLAUDE.md.")
   '("src/*.lisp" "src/regen/*.lisp" "src/training/*.lisp" "src/config/*.lisp"
     "src/lightgbm/*.lisp" "src/xgboost/*.lisp" "src/docgen/*.lisp" "tests/*.lisp"
     "tests/functional/*.lisp" "tests/specs/*.lisp" "tools/ci/*.lisp" "tools/*.lisp"
-    "specs/*.lisp" "examples/*.lisp" "examples/*/*.lisp")
+    "specs/*.lisp" "conformance/*.lisp" "tests/conformance/*.lisp"
+    "examples/*.lisp" "examples/*/*.lisp")
   "Hand-written Lisp sources, relative to the repository root.
 
 The per-backend patterns were added once a backend's first hand-written file

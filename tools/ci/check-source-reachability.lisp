@@ -70,7 +70,7 @@
   "The file whose `defsystem' forms name every system this check walks.")
 
 (defparameter +trees+
-  '(("src" . 30) ("tests" . 30) ("specs" . 5))
+  '(("src" . 30) ("tests" . 30) ("specs" . 5) ("conformance" . 1))
   "Each tree this check scans, paired with the floor on how many `.lisp' files it must find
 there. Measured 2026-08-26: `src/' holds 42 and `tests/' 41. Measured 2026-09-23, when
 `specs/' arrived with the executable specifications: it held 8 files. The floors sit well

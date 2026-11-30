@@ -42,7 +42,8 @@
 (defun check-foreign-libraries (system names)
   "Verify SYSTEM opened the foreign libraries it is supposed to. Returns a boolean."
   (cond
-    ((member system '("cl-gbdt/tests" "cl-gbdt/tests/specs") :test #'string=)
+    ((member system '("cl-gbdt/tests" "cl-gbdt/tests/specs" "cl-gbdt/tests/conformance")
+             :test #'string=)
      (or (null names)
          (progn
            (format *error-output*

@@ -188,6 +188,7 @@ jobs:
                                          "cl-gbdt/lightgbm/unified"
                                          "cl-gbdt/xgboost/unified"
                                          "cl-gbdt/regen" "cl-gbdt/docgen" "cl-gbdt/tests"
+                                         "cl-gbdt/conformance" "cl-gbdt/tests/conformance"
                                          "cl-gbdt/tests/functional" "cl-gbdt/specs"
                                          "cl-gbdt/specs/check-it"
                                          "cl-gbdt/tests/specs") :silent t)' \
@@ -195,6 +196,7 @@ jobs:
                                       "cl-gbdt/lightgbm/unified"
                                       "cl-gbdt/xgboost/unified"
                                       "cl-gbdt/regen" "cl-gbdt/docgen" "cl-gbdt/tests"
+                                      "cl-gbdt/conformance" "cl-gbdt/tests/conformance"
                                       "cl-gbdt/tests/functional" "cl-gbdt/specs"
                                       "cl-gbdt/specs/check-it"
                                       "cl-gbdt/tests/specs"))
