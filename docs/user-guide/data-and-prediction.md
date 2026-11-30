@@ -1,6 +1,36 @@
 # Data and prediction
 
-How `make-dataset` and `predict` handle sparse input, missing values, categorical features, and the shape of a prediction result.
+How `make-dataset` and `predict` handle weights, sparse input, missing values, categorical features, and the shape of a prediction result.
+
+## Sample and ranking weights
+
+For regression and classification without groups, pass one `:weight` value per
+matrix row to `cl-gbdt:make-dataset` on either backend. Omit `:weight` or pass
+`nil` or an empty vector to use the backend's default weights.
+
+For ranking, `:group` gives the sizes of consecutive queries. LightGBM uses
+one weight per row. XGBoost uses one weight per query, in the same order as
+`:group`. In this example, the matrix has eight rows split into two queries of
+four rows. LightGBM repeats each query's weight for its four rows. XGBoost
+receives each query's weight once. Each call uses an open backend and one
+relevance label per row.
+
+```lisp
+(cl-gbdt:make-dataset lightgbm matrix :label labels :group '(4 4)
+                     :weight #(1.0 1.0 1.0 1.0 2.0 2.0 2.0 2.0))
+
+(cl-gbdt:make-dataset xgboost matrix :label labels :group '(4 4)
+                     :weight #(1.0 2.0))
+```
+
+Free each dataset with `cl-gbdt:free-dataset` or wrap its construction in
+`cl-gbdt:with-dataset`. If a nonempty weight vector has the wrong length,
+LightGBM rejects it in `make-dataset`. XGBoost can build the dataset
+successfully and signal a `foreign-call-error` when `cl-gbdt:train` starts
+updating a ranking model.
+
+See the [LightGBM dataset reference](https://lightgbm.readthedocs.io/en/stable/pythonapi/lightgbm.Dataset.html)
+and the [XGBoost DMatrix reference](https://xgboost.readthedocs.io/en/stable/python/python_api.html#xgboost.DMatrix).
 
 ## Sparse input: CSR matrices
 

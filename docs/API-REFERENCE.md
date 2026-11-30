@@ -3461,9 +3461,15 @@ Build a training dataset for BACKEND from MATRIX.
 
 MATRIX is either a dense matrix -- anything `with-foreign-matrix' accepts -- or a
 `csr-matrix', the sparse compressed-sparse-row form `make-csr-matrix' builds. LABEL is the
-target vector, WEIGHT the per-sample weights, GROUP the group sizes for ranking, and
-FEATURE-NAMES a list of feature name strings. PARAMETERS is a plist passed through to the
-backend.
+target vector, GROUP the group sizes for ranking, and FEATURE-NAMES a list of feature name
+strings. PARAMETERS is a plist passed through to the backend.
+
+Omit WEIGHT or pass NIL or an empty vector to use the backend's default weights. For ordinary
+regression and classification, both LightGBM and XGBoost take one weight per row. With grouped
+ranking, LightGBM takes one weight per row and XGBoost takes one per query, in GROUP order.
+For example, with GROUP '(4 4), LightGBM takes eight weights and XGBoost takes two. LightGBM
+rejects a nonempty weight vector of the wrong length during dataset construction. XGBoost can
+construct that dataset and reject the length on the first training update.
 
 A `csr-matrix' needs BACKEND's `:sparse-input' capability, which `make-dataset' re-checks
 itself: a caller who never asked `backend-supports-p' gets `capability-unavailable' rather
