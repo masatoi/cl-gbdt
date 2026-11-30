@@ -9,18 +9,12 @@
 ;;;; here. Numbers are never compared BETWEEN backends, for the reason that file's header
 ;;;; gives: the two libraries train different models from the same rows by design.
 ;;;;
-;;;; The watched series is always the validation set at index 1, carrying FIXTURE's own name
-;;;; for log loss. Most tests below build that validation set with `INVERT-LABELS', so its
-;;;; labels disagree with the training set's over the same feature matrix: a booster fitting
-;;;; the training labels then scores steadily WORSE against it, which is a series that never
-;;;; improves after its first iteration and so provokes a stop within a handful of rounds
-;;;; however large :NUM-ROUNDS is. `EARLY-STOPPING-THAT-NEVER-TRIGGERS-REPORTS-THE-FULL-RUN'
-;;;; is the one that does the opposite, on a validation set built from the training labels
-;;;; unchanged.
+;;;; Most tests watch log loss on a validation set with labels inverted over the same
+;;;; features. A booster fitting the training data then scores worse on validation, so
+;;;; the run stops after a few rounds. The task preset tests watch each task's own metric.
 ;;;;
-;;;; `cl-gbdt:with-booster' appears nowhere below, for the reason training-report.lisp's
-;;;; header gives: it binds ONE value and every assertion here is about the second one. Each
-;;;; test uses `multiple-value-bind' and frees the booster in its own `unwind-protect'.
+;;;; Use `multiple-value-bind' and `unwind-protect' when testing the training report.
+;;;; The reloaded booster has no report to capture and can use `with-booster'.
 
 (uiop:define-package #:cl-gbdt/tests/functional/early-stopping
   (:use #:cl #:rove)
@@ -40,7 +34,9 @@
   (:import-from #:cl-gbdt/src/xgboost/unified)
   (:import-from #:cl-gbdt/tests/functional/support
                 #:with-backend-library
-                #:make-separable-dataset)
+                #:make-separable-dataset
+                #:make-multiclass-dataset
+                #:predictions-agree-p)
   ;; The fixture table and its two data builders come from evaluation.lisp rather than being
   ;; restated here, exactly as training-report.lisp imports them: these tests need the same
   ;; two-metric booster over the same eight rows, and a third table saying the same thing in
@@ -519,7 +515,14 @@ log-loss metric on the validation set at index 1 -- or NIL when REPORT has no su
                                   (cl-gbdt:unsupported-argument () t))
                                 (format nil "predict :num-iteration :best signals ~
                                              unsupported-argument on a booster with no ~
-                                             best iteration"))))
+                                             best iteration")))
+                          (uiop:with-temporary-file
+                              (:pathname path :type (getf fixture :model-file-type))
+                            (ok (handler-case
+                                    (progn
+                                      (cl-gbdt:save-model booster path :num-iteration :best)
+                                      nil)
+                                  (cl-gbdt:unsupported-argument () t)))))
                      (cl-gbdt:free-booster booster))))
             (cl-gbdt:close-backend backend)))))))
 
@@ -573,98 +576,124 @@ log-loss metric on the validation set at index 1 -- or NIL when REPORT has no su
                      (cl-gbdt:free-booster booster))))
             (cl-gbdt:close-backend backend)))))))
 
-;;; The asymmetry itself, asserted rather than smoothed over. LightGBM honours
-;;; `:num-iteration' -- `:best' included -- so `save-model' writes a file that stops at the
-;;; best iteration. XGBoost's `XGBoosterSaveModel' has no iteration limit at all, so `:best'
-;;; resolves to an integer and then meets the very `unsupported-argument' check an explicit
-;;; `:num-iteration 50' already does -- there is no special case for `:best' in that check,
-;;; and none is added here. One test, branching on the fixture's own backend: the branch is
-;;; the point, not an accident of how the two halves happen to be organised.
+;;; The task settings must identify the metric that the validation dataset actually reports.
 
-(deftest save-model-with-best-works-on-lightgbm-and-signals-on-xgboost
+(defun check-task-workflow (backend fixture task)
+  (let* ((multiclassp (eq task :multiclass-classification))
+         (rankingp (eq task :ranking))
+         (classes (if multiclassp 3 2))
+         (dataset-parameters (getf fixture :dataset-parameters)))
+    (multiple-value-bind (matrix labels)
+        (make-multiclass-dataset :rows-per-class 8 :num-classes classes)
+      (let ((groups (when rankingp (list (length labels))))
+            (validation-matrix (make-array (array-dimensions matrix)
+                                           :element-type (array-element-type matrix))))
+        ;; Independent bins for these shifted features would differ from the training bins.
+        (dotimes (index (array-total-size matrix))
+          (setf (row-major-aref validation-matrix index)
+                (+ 100d0 (row-major-aref matrix index))))
+        (multiple-value-bind (settings metric direction)
+            (if multiclassp
+                (cl-gbdt:task-parameters backend task :num-classes classes)
+                (cl-gbdt:task-parameters backend task))
+          (ok (equal metric
+                     (ecase task
+                       (:regression "rmse")
+                       (:binary-classification (getf fixture :loss-metric))
+                       (:multiclass-classification
+                        (if (eq (getf fixture :backend) :lightgbm) "multi_logloss" "mlogloss"))
+                       (:ranking "ndcg@10"))))
+          (ok (eq direction (if rankingp :higher-is-better :lower-is-better)))
+          (cl-gbdt:with-dataset
+              (training (cl-gbdt:make-dataset backend matrix :label labels :group groups
+                                                             :parameters dataset-parameters))
+            (cl-gbdt:with-dataset
+                (validation (cl-gbdt:make-validation-dataset
+                             training validation-matrix :label labels :group groups
+                             :parameters dataset-parameters))
+              (multiple-value-bind (booster report)
+                  (cl-gbdt:train backend training :num-rounds 2
+                                 :valid-sets (list (cons "valid" validation))
+                                 :parameters (append settings '(:nthread 1) dataset-parameters)
+                                 :early-stopping (list :metric metric :direction direction
+                                                       :dataset "valid" :rounds 2))
+                (unwind-protect
+                     (let ((series (find "valid" (cl-gbdt:training-report-series report)
+                                         :key #'cl-gbdt:training-series-name :test #'equal))
+                           (predictions (cl-gbdt:predict booster matrix)))
+                       (ok (and series (equal metric (cl-gbdt:training-series-metric series))))
+                       (ok (plusp (cl-gbdt:training-report-best-iteration report)))
+                       (ok (equal (array-dimensions predictions)
+                                  (list (length labels) (if multiclassp classes 1)))))
+                  (cl-gbdt:free-booster booster))))))))))
+
+(deftest task-parameters-configure-validation-metrics
   (dolist (fixture *fixtures*)
-    (with-backend-library ((getf fixture :backend))
-      (multiple-value-bind (matrix label-vector) (make-separable-dataset)
-        (let ((backend (cl-gbdt:open-backend (getf fixture :backend)))
-              (valid-label-vector (invert-labels label-vector)))
-          (unwind-protect
-               (cl-gbdt:with-dataset
-                   (train-set (make-fixture-dataset fixture backend matrix label-vector))
-                 (cl-gbdt:with-dataset
-                     (valid-set (make-fixture-dataset fixture backend matrix valid-label-vector
-                                                      :reference train-set))
-                   (uiop:with-temporary-file (:pathname path
-                                              :type (getf fixture :model-file-type))
-                     (multiple-value-bind (booster report)
-                         (cl-gbdt:train backend train-set :num-rounds 1000
-                                        :valid-sets (list (cons "valid" valid-set))
-                                        :early-stopping (watch-spec fixture)
-                                        :parameters (getf fixture :booster-parameters))
-                       (declare (ignore report))
-                       (unwind-protect
-                            (ecase (getf fixture :backend)
-                              (:lightgbm
-                               (testing (format nil "LightGBM: save-model :num-iteration ~
-                                                     :best writes a file")
-                                 (ok (progn
-                                       (cl-gbdt:save-model booster path :num-iteration :best)
-                                       (probe-file path))
-                                     (format nil "save-model :num-iteration :best writes ~
-                                                  a file"))))
-                              (:xgboost
-                               (testing (format nil "XGBoost: save-model :num-iteration ~
-                                                     :best signals unsupported-argument, ~
-                                                     the same asymmetry an explicit integer ~
-                                                     already does")
-                                 (ok (handler-case
-                                         (progn (cl-gbdt:save-model booster path
-                                                                    :num-iteration :best)
-                                                nil)
-                                       (cl-gbdt:unsupported-argument () t))
-                                     (format nil "save-model :num-iteration :best signals ~
-                                                  unsupported-argument on XGBoost")))))
-                         (cl-gbdt:free-booster booster))))))
-            (cl-gbdt:close-backend backend)))))))
+    (let ((name (getf fixture :backend)))
+      (with-backend-library (name)
+        (cl-gbdt:with-backend (backend (cl-gbdt:open-backend name))
+          (dolist (task '(:regression :binary-classification :multiclass-classification :ranking))
+            (testing (format nil "~A ~A" name task)
+              (check-task-workflow backend fixture task))))))))
 
-;;; `model-to-string' behaves like `save-model' for `:num-iteration': LightGBM honours it,
-;;; XGBoost's `XGBoosterSaveModelToBuffer' has no iteration-limited variant and already
-;;; signals `unsupported-argument' for any non-NIL value -- that half of the asymmetry is
-;;; SAVE-MODEL-WITH-BEST-WORKS-ON-LIGHTGBM-AND-SIGNALS-ON-XGBOOST above, so this test
-;;; exercises only the backend where `:best' actually changes what comes back, rather than
-;;; repeating the same signal assertion under a different method name.
+(deftest save-model-with-best-round-trips
+  (dolist (fixture *fixtures*)
+    (let ((name (getf fixture :backend)))
+      (with-backend-library (name)
+        (multiple-value-bind (matrix labels) (make-separable-dataset)
+          (cl-gbdt:with-backend (backend (cl-gbdt:open-backend name))
+            (cl-gbdt:with-dataset
+                (training (make-fixture-dataset fixture backend matrix labels))
+              (cl-gbdt:with-dataset
+                  (validation (make-fixture-dataset fixture backend matrix (invert-labels labels)
+                                                    :reference training))
+                (multiple-value-bind (booster report)
+                    (cl-gbdt:train backend training :num-rounds 10
+                                   :valid-sets (list (cons "valid" validation))
+                                   :early-stopping (watch-spec fixture :rounds 2)
+                                   :parameters (getf fixture :booster-parameters))
+                  (unwind-protect
+                       (testing (format nil "~A saves a model limited to the best round" name)
+                         (let ((best (cl-gbdt:training-report-best-iteration report))
+                               (rounds (cl-gbdt:training-report-num-rounds report))
+                               (full (cl-gbdt:predict booster matrix))
+                               (selected (cl-gbdt:predict booster matrix :num-iteration :best)))
+                           (ok (< best rounds))
+                           (ok (not (predictions-agree-p full selected)))
+                           (uiop:with-temporary-file
+                               (:pathname path :type (getf fixture :model-file-type))
+                             (ok (and (equal path (cl-gbdt:save-model booster path
+                                                                        :num-iteration :best))
+                                      (cl-gbdt:with-booster
+                                          (reloaded (cl-gbdt:load-model backend path))
+                                        (predictions-agree-p (cl-gbdt:predict reloaded matrix)
+                                                             selected)))))
+                           (ok (predictions-agree-p (cl-gbdt:predict booster matrix) full))))
+                    (cl-gbdt:free-booster booster)))))))))))
+
+;;; Test the backend-specific string serialization limits.
 
 (deftest model-to-string-with-best
   (dolist (fixture *fixtures*)
-    (with-backend-library ((getf fixture :backend))
-      (if (not (eq (getf fixture :backend) :lightgbm))
-          (skip (format nil "~A: model-to-string does not accept :num-iteration at all -- ~
-                             see save-model-with-best-works-on-lightgbm-and-signals-on-xgboost"
-                        (getf fixture :backend)))
-          (multiple-value-bind (matrix label-vector) (make-separable-dataset)
-            (let ((backend (cl-gbdt:open-backend (getf fixture :backend)))
-                  (valid-label-vector (invert-labels label-vector)))
-              (unwind-protect
-                   (cl-gbdt:with-dataset
-                       (train-set (make-fixture-dataset fixture backend matrix label-vector))
-                     (cl-gbdt:with-dataset
-                         (valid-set (make-fixture-dataset fixture backend matrix
-                                                          valid-label-vector
-                                                          :reference train-set))
-                       (multiple-value-bind (booster report)
-                           (cl-gbdt:train backend train-set :num-rounds 1000
-                                          :valid-sets (list (cons "valid" valid-set))
-                                          :early-stopping (watch-spec fixture)
-                                          :parameters (getf fixture :booster-parameters))
-                         (declare (ignore report))
-                         (unwind-protect
-                              (testing (format nil "LightGBM: model-to-string ~
-                                                    :num-iteration :best differs from ~
-                                                    every round")
-                                (ok (not (string= (cl-gbdt:model-to-string booster)
-                                                   (cl-gbdt:model-to-string
-                                                    booster :num-iteration :best)))
-                                    (format nil "model-to-string :num-iteration :best ~
-                                                 differs from model-to-string over every ~
-                                                 round")))
-                           (cl-gbdt:free-booster booster)))))
-                (cl-gbdt:close-backend backend))))))))
+    (let ((name (getf fixture :backend)))
+      (with-backend-library (name)
+        (multiple-value-bind (matrix labels) (make-separable-dataset)
+          (cl-gbdt:with-backend (backend (cl-gbdt:open-backend name))
+            (cl-gbdt:with-dataset
+                (training (make-fixture-dataset fixture backend matrix labels))
+              (cl-gbdt:with-dataset
+                  (validation (make-fixture-dataset fixture backend matrix (invert-labels labels)
+                                                    :reference training))
+                (cl-gbdt:with-booster
+                    (booster (cl-gbdt:train backend training :num-rounds 10
+                                           :valid-sets (list (cons "valid" validation))
+                                           :early-stopping (watch-spec fixture :rounds 2)
+                                           :parameters (getf fixture :booster-parameters)))
+                  (ecase name
+                    (:lightgbm
+                     (ok (not (string= (cl-gbdt:model-to-string booster)
+                                       (cl-gbdt:model-to-string booster :num-iteration :best)))))
+                    (:xgboost
+                     (ok (handler-case
+                             (progn (cl-gbdt:model-to-string booster :num-iteration :best) nil)
+                           (cl-gbdt:unsupported-argument () t))))))))))))))
