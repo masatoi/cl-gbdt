@@ -52,6 +52,21 @@ with them. This is what a caller of cl-gbdt:train loads."
   :class :package-inferred-system
   :depends-on ("cl-gbdt/src/xgboost/unified"))
 
+(defsystem "cl-gbdt/conformance"
+  :description "Reusable checks of the portable API for backend implementers."
+  :license "MIT"
+  :depends-on ("cl-gbdt")
+  :components ((:file "conformance/suite")))
+
+(defsystem "cl-gbdt/tests/conformance"
+  :description "Test the reusable conformance suite with a library-free adapter."
+  :license "MIT"
+  :class :package-inferred-system
+  :depends-on ("rove" "cl-gbdt/tests/conformance/checks")
+  :perform (test-op (op c)
+             (unless (symbol-call :rove :run c)
+               (error "Backend conformance suite tests failed."))))
+
 (defsystem "cl-gbdt/tests"
   :author "Satoshi Imai <satoshi.imai@gmail.com>"
   :license "MIT"
@@ -104,6 +119,7 @@ guard, and have no portable fallback."
                "cl-gbdt/tests/functional/lightgbm-api"
                "cl-gbdt/tests/functional/xgboost"
                "cl-gbdt/tests/functional/xgboost-api"
+               "cl-gbdt/tests/functional/backend-conformance"
                ;; Backend-neutral: the same assertions against both backends, per policy
                ;; section 13's portable-contract split. See its own header for why it is
                ;; not part of either backend's file.

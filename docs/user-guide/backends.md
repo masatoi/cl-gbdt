@@ -398,3 +398,76 @@ the capability in its own `*provided-capabilities*`, which `open-backend` record
 without a symbol lookup. A probe can only answer from a symbol that might be absent, which
 is the right shape for `:model-slicing` and the wrong one for a feature that is simply
 always there.
+
+## Testing a third-party backend
+
+Add `cl-gbdt/conformance` to your adapter's test system to exercise the thirteen
+portable operations. The conformance system depends on core `cl-gbdt` and uses
+no separate test framework. Your adapter supplies its own engine and opens a
+registered backend instance before calling `run-backend-conformance`.
+
+For example, add a secondary system to `my-gbdt-adapter.asd`.
+
+```lisp
+(asdf:defsystem "my-gbdt-adapter/tests"
+  :depends-on ("my-gbdt-adapter" "cl-gbdt/conformance")
+  :components ((:file "tests/backend-conformance"))
+  :perform (asdf:test-op (operation system)
+             (declare (ignore operation system))
+             (uiop:symbol-call :my-gbdt-adapter/tests :check-backend)))
+```
+
+Define the test entry point in `tests/backend-conformance.lisp`. Adjust the
+training parameters and metric name to match your adapter.
+
+```lisp
+(defpackage #:my-gbdt-adapter/tests
+  (:use #:cl))
+
+(in-package #:my-gbdt-adapter/tests)
+
+(defun check-backend ()
+  (cl-gbdt:with-backend (backend (cl-gbdt:open-backend :my-adapter))
+    (unless (cl-gbdt/conformance:run-backend-conformance
+             backend :training-parameters '(:metric "rmse") :metric "rmse")
+      (error "Backend conformance failed."))))
+```
+
+With your systems visible to ASDF, run the test from CI as follows. The
+`test-op` signals on failure, which gives a noninteractive run a failing exit
+status.
+
+```sh
+ros run -- --non-interactive \
+  --eval '(ql:quickload "my-gbdt-adapter/tests" :silent t)' \
+  --eval '(asdf:test-system "my-gbdt-adapter/tests")'
+```
+
+The default fixture has 16 rows, two numeric features, and binary labels for a
+single-output model. Use `:dataset-parameters` and `:training-parameters` for
+engine-specific settings and `:metric` for a finite metric produced on both
+training and validation data. Use `:data-function` to supply a different
+matrix and label vector, returned as two values. An adapter advertising
+`:categorical-features` needs the second column to contain valid category
+ordinals, or the first if the matrix has a single column. `:num-rounds` sets
+the training budget, and `:model-type` sets the temporary model file extension
+without a leading dot.
+
+By default the suite builds a separate validation dataset from the same matrix
+and labels. To pass a training reference or supply different validation rows,
+set `:validation-function`. It receives the open backend, matrix, labels,
+dataset parameters, and training dataset in that order. Return a newly created
+validation dataset for the suite to free.
+
+The runner frees the datasets, boosters, and temporary model file it creates.
+It prints individual results to `*standard-output*` by default. It returns a
+pass flag and a list of `(case status &optional detail)` entries for CI or
+test framework integration. Pass `:stream nil` to use only the returned report.
+Each failure names the operation and gives the condition or failed assertion.
+False capability declarations produce skip entries for the positive cases,
+alongside separate checks of the documented refusal where applicable. For an
+adapter with early stopping and custom evaluation, a constant metric forces the
+run to stop. Early stopping without custom evaluation is checked against the
+fixture metric and the report lists the forced stop as skipped. Model slicing
+and multidimensional feature scores are also listed as skipped because the
+portable interface has no operation for them.
