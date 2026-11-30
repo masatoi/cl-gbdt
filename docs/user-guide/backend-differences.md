@@ -11,7 +11,7 @@ elsewhere, the row links on to that guide:
 
 | | LightGBM | XGBoost |
 |---|---|---|
-| `make-dataset`'s `:reference` | Aligns the new dataset's bin mapper to an existing one's (required for a `train` `:valid-sets` entry) | Signals `unsupported-argument` -- no bin-mapper concept |
+| `make-dataset`'s `:reference` | Ensures the new dataset shares the training bin mapper. Validation accepts independently built datasets whose bins already match | Non-NIL signals `unsupported-argument` |
 | `make-dataset`'s `:parameters` | Configures the dataset's own binning (`max_bin` and friends) | Signals `unsupported-argument`: the vendored header (`ffi-spec/xgboost/include/xgboost/c_api.h`) documents only `missing`/`nthread`/`data_split_mode` for `XGDMatrixCreateFromDense`'s config JSON, none of which are LightGBM's dataset-level binning keys, and confirmed empirically, the library silently ignores any other key rather than rejecting it -- forwarding `:parameters` there regardless would just move today's silent drop one layer deeper instead of fixing it |
 | `update-one-iteration`'s return value | `nil` once an iteration produces no further split -- a real signal | Always `t` after a successful call; XGBoost's booster protocol has no equivalent signal |
 | `predict`'s `:kind` on a `csr-matrix` | All four kinds, `LGBM_BoosterPredictForCSR` serving each of them with the same values the dense path produces | `:normal` and `:raw` only. `XGBoosterPredictFromCSR` is that library's *inplace* prediction entry point, not a CSR spelling of the dense call, and it refuses `:contrib` and `:leaf-index` -- passed through as `foreign-call-error`. See [Sparse input](data-and-prediction.md#sparse-input-csr-matrices) for the measured matrix and the workaround |

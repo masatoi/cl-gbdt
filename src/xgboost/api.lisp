@@ -62,7 +62,8 @@
   (:import-from #:cl-gbdt/src/xgboost/classes
                 #:xgboost-backend
                 #:xgboost-booster
-                #:xgboost-dataset)
+                #:xgboost-dataset
+                #:%xgboost-booster-type)
   (:import-from #:cl-gbdt/src/xgboost/native
                 #:%booster-num-features
                 #:%check-backend-open
@@ -90,6 +91,7 @@
                 #:%predict-from-dmatrix
                 #:%predict-ncol
                 #:%predict-type
+                #:%read-booster-type
                 #:%read-evaluation
                 #:%reported-shape
                 #:%resolve-num-iteration
@@ -442,9 +444,8 @@ blank-only file returns a silent 0x0 DMatrix under either declared format. Both 
 here too -- the first because `detect-file-format' answers `:libsvm', not `:csv'; the second
 because it answers `:unknown', which matches no declared FORMAT at all.
 
-**The file dmlc opens is the file this function classified, because there is one
-resolution of PATH and both readers use it.** PATH is resolved to a `truename' exactly
-once, by `cl-gbdt/src/xgboost/file-input:%resolve-file-path', and that SAME resolved
+**Classification and dmlc loading use the same resolved pathname.** PATH is resolved
+once by `cl-gbdt/src/xgboost/file-input:%resolve-file-path', and that SAME resolved
 pathname -- never the caller's original PATH again -- is what `detect-file-format'
 classifies and what `file-uri' composes the URI from. Review round 3, Finding N4
 (Critical): before this, the two were called on the caller's PATH independently, and each
@@ -506,25 +507,17 @@ for elsewhere on the line -- see that function's own docstring for the rule.
 refuses `qid' outright. See that function's docstring for the asymmetry stated on its own
 side too.
 
-**XGBoost's text file input is deprecated.** Every text-path attempt, including a refused
-one, prints `WARNING: .../data.cc:963: Text file input has been deprecated since 3.1' to
-**stderr**, **once per process**, measured verbatim (record section 6). The binary path
-prints nothing at all.
+**XGBoost deprecated text input in 3.1.** On XGBoost 3.4.1 the native text loader
+prints a warning to standard error once per process. Lisp-side checks signal the
+corresponding condition before the native loader runs.
 
 Checked in this order, all before any foreign call: BACKEND's class, then whether it is
 open, then whether FORMAT is in the accepted set, then PATH resolved once by
-`%resolve-file-path' (NIL there is an immediate `:unreadable'), then `file-uri' composing
-the URI from that SAME resolved pathname (which still signals `unsupported-argument' for a
-`?'/`#'/`;' its namestring contains, or a smuggled `format' key or reserved character --
-belt-and-braces over a real file whose own name happens to hold one, since resolution
-alone cannot rule that out), then `detect-file-format' classifying that resolved pathname
-and the classification matching FORMAT exactly -- `:unreadable' included, no exception.
-A wild PATH (`a*.csv') or a `;'-holding one (`a.libsvm;b.csv') is refused at the
-resolution step now, `truename' itself signalling `file-error' for the first and no
-literal file existing under either raw string for the second in the ordinary case --
-`file-uri''s own wild-pathname and `;' guards stay in place regardless, both for a real
-file whose resolved name happens to hold one of those characters and because `file-uri'
-is a public Layer 1 function in its own right, tested and callable on its own terms.
+`%resolve-file-path', then `detect-file-format' classifying the resolved pathname.
+An unresolved path is `:unreadable'. The detected format must exactly match FORMAT.
+Once it matches, `file-uri' builds the URI from the same resolved pathname. It
+signals `unsupported-argument' for reserved characters in the namestring or for
+an invalid URI parameter, including a separate `format' key.
 
 Signals `wrong-backend-reference' when BACKEND is not an `xgboost-backend' -- the other
 backend's object, or not a backend at all -- before anything else is read from it and ahead
@@ -810,6 +803,27 @@ is the caller's own or the one inside `cl-gbdt''s `with-booster'."
 ;;; ---------------------------------------------------------------------------
 ;;; Inference
 
+(defun %check-prediction-iteration-limit (booster pointer iteration-end)
+  "Validate the native iteration index and check whether BOOSTER can honor a limit."
+  (let ((backend (handle-backend booster)))
+    ;; The C API decodes a JSON integer, then narrows it to a signed 32-bit layer index.
+    (unless (typep iteration-end '(integer 0 #x7fffffff))
+      (error 'unsupported-argument
+             :backend (backend-name backend) :argument "predict's :num-iteration"
+             :reason "expected NIL or an integer from 0 through 2147483647"))
+    (when (plusp iteration-end)
+      (unless (backend-supports-p backend :model-configuration)
+        (error 'capability-unavailable
+               :backend (backend-name backend) :capability :model-configuration))
+      (let ((type (or (%xgboost-booster-type booster)
+                      (setf (%xgboost-booster-type booster) (%read-booster-type pointer)))))
+        (unless (member type '("gbtree" "dart") :test #'equal)
+          (error 'unsupported-argument
+                 :backend (backend-name backend) :argument "predict's :num-iteration"
+                 :reason (if (equal type "gblinear")
+                             "gblinear predicts with its final coefficients at every limit"
+                             "cannot verify that this booster honors iteration limits")))))))
+
 (defun predict (booster matrix &key (kind :normal) num-iteration missing)
   "Predict on MATRIX with BOOSTER, returning two values: the result array and the SHAPE this
 backend states for it.
@@ -820,25 +834,15 @@ MATRIX is a dense matrix -- predicted through `XGBoosterPredictFromDMatrix' -- o
 for anything else. Predictions start from iteration 0; nothing here exposes a start-iteration
 override.
 
-NUM-ITERATION is a positive integer, or NIL for every iteration -- which XGBoost spells as an
-`\"iteration_end\"' of 0, and `%resolve-num-iteration' is what writes it that way. :BEST is
-REFUSED, with `unsupported-argument' naming this backend and \"predict's :num-iteration\":
-only `train' writes a booster's `best-iteration', and a booster built by `create-booster' has
-none, so at this layer the keyword would name an empty slot. `%reject-best-num-iteration' is
-what refuses it, and its own docstring says why the refusal has to be explicit --
-`%resolve-num-iteration' is `(or num-iteration 0)', so the keyword passes straight through it
-as uninterpreted data. MEASURED at this layer with the refusal removed, on both entry points:
-:BEST reaches `%predict-config-json''s `~D' directive and renders into the config JSON as the
-bare token `BEST' -- `{...,\"iteration_end\":BEST,\"strict_shape\":true}' -- so the call comes
-back as a `foreign-call-error' quoting XGBoost's own JSON parser (\"Unknown construct, around
-character position: 63\"). That is a `cl-gbdt' condition, unlike the raw CFFI `type-error'
-`%reject-best-num-iteration''s docstring records for LightGBM's integer-typed call, but it
-names a parse failure at a character offset rather than the argument the caller got wrong, and
-its wording is XGBoost's to change. The refusal is invisible to Layer 2:
-`cl-gbdt/src/xgboost/protocol''s `predict' method resolves :BEST first -- by
-`%resolve-best-num-iteration', which signals `unsupported-argument' when the booster has no
-best iteration to resolve it against -- and calls this with the integer that resolution
-produced, so the keyword itself never arrives from there.
+NUM-ITERATION accepts NIL or an integer from 0 through 2147483647, the native layer
+index range. NIL or zero uses all rounds. A positive value selects a prefix of
+boosting rounds. This Layer 1 function rejects :BEST. The unified `predict' method
+resolves it to the recorded best iteration before calling this function.
+
+A positive iteration limit requires a tree booster (`gbtree' or `dart'). Invalid limits,
+`gblinear' and unrecognized booster configurations signal `unsupported-argument'.
+A positive limit signals `capability-unavailable' if the library cannot inspect the
+booster type.
 
 MISSING is the value in MATRIX that means *missing* -- a real, or NIL for this library's own
 default, the IEEE NaN -- and it reaches the library through a DIFFERENT config for each of
@@ -954,9 +958,14 @@ one itself."
     ;; argument checks.
     (let ((booster-pointer (%check-xgboost-booster booster "predict's booster argument"))
           (predict-type (%predict-type kind))
+          (sparsep (typep matrix 'csr-matrix))
           (iteration-end
             (%resolve-num-iteration
              (%reject-best-num-iteration booster num-iteration "predict's :num-iteration"))))
+      (when sparsep
+        (%check-sparse-input (handle-backend booster))
+        (%check-implicit-value (handle-backend booster) matrix))
+      (%check-prediction-iteration-limit booster booster-pointer iteration-end)
       ;; Reading `out_shape'/`out_dim'/`out_result' back into the result array, and back out
       ;; as this function's two return values, is identical for both entry points and lives
       ;; here once; CALL is the only thing that differs between them, which is exactly how
@@ -985,19 +994,16 @@ one itself."
                                                     (+ (* row ncol-result) col))
                                      'double-float))))
                    (values result shape)))))
-        (if (typep matrix 'csr-matrix)
-            (progn
-              (%check-sparse-input (handle-backend booster))
-              (%check-implicit-value (handle-backend booster) matrix)
-              (predict-into (csr-matrix-num-rows matrix)
-                            (lambda (out-shape out-dim out-result)
-                              (%predict-from-csr booster-pointer
-                                                 (csr-matrix-indptr matrix)
-                                                 (csr-matrix-indices matrix)
-                                                 (csr-matrix-values matrix)
-                                                 (csr-matrix-num-columns matrix)
-                                                 predict-type iteration-end missing
-                                                 out-shape out-dim out-result))))
+        (if sparsep
+            (predict-into (csr-matrix-num-rows matrix)
+                          (lambda (out-shape out-dim out-result)
+                            (%predict-from-csr booster-pointer
+                                               (csr-matrix-indptr matrix)
+                                               (csr-matrix-indices matrix)
+                                               (csr-matrix-values matrix)
+                                               (csr-matrix-num-columns matrix)
+                                               predict-type iteration-end missing
+                                               out-shape out-dim out-result)))
             ;; The transient DMatrix is built first, so a MISSING that
             ;; `%dense-matrix-config-json' refuses signals with nothing pinned and no foreign
             ;; allocation held -- the property `%create-dmatrix''s own docstring claims. NROW

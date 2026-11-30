@@ -309,9 +309,13 @@ SIGNALED: BACKEND-LIBRARY-NOT-FOUND: Shared library for LIGHTGBM not found. Sear
 
 ## Parameters
 
-`make-dataset`'s and `train`'s `:parameters` is a plist. Each keyword is downcased with
-dashes turned into underscores; each value is stringified and passed through untouched,
-so a backend-specific key works with no per-key allowlist:
+`train` passes a plist of native training parameters to both backends. LightGBM also accepts
+native dataset parameters, such as `:max-bin`, in `make-dataset`. XGBoost signals
+`unsupported-argument` for any non-NIL `:parameters` in `make-dataset`. Use its dedicated
+dataset keywords, such as `:missing`, for supported creation options.
+
+`normalize-parameters` downcases each key, converts dashes to underscores, and renders each
+value as a string.
 
 ```lisp
 (ql:quickload :cl-gbdt :silent t)
@@ -368,9 +372,10 @@ Four things it promises, each of which is the point of it existing at all:
 (cl-gbdt/xgboost:slice-model booster :begin 0 :end 5)
 ```
 
-`backend-info` reports the whole probed plist, false capabilities included, so it shows
-what was asked as well as what was answered. Nine of the ten registered capabilities answer
-true somewhere today: `:model-slicing`, on XGBoost only -- see the model-slicing row in
+`backend-info` reports the whole probed plist, false capabilities included. XGBoost provides
+`:model-configuration` when the loaded library can report a booster's kind for
+[iteration-limited prediction](training.md#num-iteration-best).
+XGBoost also provides `:model-slicing` -- see the model-slicing row in
 [the differences table](backend-differences.md#where-the-two-backends-genuinely-differ) --
 plus `:evaluation-history` and `:early-stopping` on both backends, since `train` records
 a history and takes `:early-stopping` (see [Training report](training.md#training-report)),
@@ -378,14 +383,13 @@ a history and takes `:early-stopping` (see [Training report](training.md#trainin
 input](data-and-prediction.md#sparse-input-csr-matrices)), `:missing-value` on XGBoost only
 (see [Missing values](data-and-prediction.md#missing-values)), `:categorical-features`
 on both (see [Categorical features](data-and-prediction.md#categorical-features)),
-`:prediction-shape` on both, since `predict` states a shape for the result it just predicted
-on both libraries (see [Prediction shape](data-and-prediction.md#prediction-shape)),
+`:prediction-shape` on both, with coverage depending on the prediction kind. LightGBM
+returns `nil` as the shape for `:leaf-index` (see [Prediction shape](data-and-prediction.md#prediction-shape)),
 `:custom-objective` on both, since `train` boosts against a caller's own gradient and
 Hessian on both libraries (see [Custom objective](custom-training.md#custom-objective)), and
 `:custom-evaluation` on both, since `train` records a caller-written metric per dataset on
-both libraries (see [Custom evaluation](custom-training.md#custom-evaluation)). The tenth,
-`:multidimensional-feature-score`, is registered and false everywhere, which says "not
-supported yet" rather than "never heard of it".
+both libraries (see [Custom evaluation](custom-training.md#custom-evaluation)).
+Both backends report false for the registered capability `:multidimensional-feature-score`.
 
 `:evaluation-history` is true unconditionally rather than probed. The C functions behind it
 are in each backend's `*required-symbols*`, so a library missing them never opens at all
@@ -397,10 +401,11 @@ always there.
 
 ## Testing a third-party backend
 
-Add `cl-gbdt/conformance` to your adapter's test system to exercise the thirteen
-portable operations. The conformance system depends on core `cl-gbdt` and uses
-no separate test framework. Your adapter supplies its own engine and opens a
-registered backend instance before calling `run-backend-conformance`.
+Add `cl-gbdt/conformance` to your adapter's test system to exercise the thirteen original
+dataset and booster operations. Provide separate tests for any implementations of
+`task-parameters` and `make-validation-dataset`. The conformance system depends on core
+`cl-gbdt` and uses no separate test framework. Your adapter supplies its own engine and
+opens a registered backend instance before calling `run-backend-conformance`.
 
 For example, add a secondary system to `my-gbdt-adapter.asd`.
 

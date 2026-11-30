@@ -476,27 +476,16 @@ can do both halves of, so CSR is the format this API takes.
 
 ## Missing values
 
-`make-dataset` and `predict` both take `:missing`, the value in the caller's own matrix that
-means *missing* -- the datum a caller wrote in place of one they do not have, such as the
-`-999.0` a CSV convention often uses. `:missing` is a `real` or `NIL`; anything else signals
-`unsupported-argument` naming `:missing` and the backend. `NIL`, the default on both
-operations, is exactly today's behaviour: the wrapper sends `"missing":NaN` unconditionally,
-the same as every call made before either operation took this argument at all. This applies
-identically whether MATRIX is dense or a `csr-matrix` -- `make-dataset`'s own `:missing`
-reaches the same creation-config key either way.
+`make-dataset` and `predict` both take `:missing`, the sentinel in the matrix, such as
+`-999.0` in a CSV file. Omit it or pass `nil` to use the backend's default.
+XGBoost sends `"missing":NaN` for that default. LightGBM uses its native missing-value
+handling. These defaults apply to dense and CSR matrices.
 
-A non-`NIL` `:missing` needs the `:missing-value` capability, answerable through
-`backend-supports-p`, and **both operations re-check it themselves** rather than trusting a
-caller who asked first. XGBoost declares it -- the sentinel is a key its creation and
-prediction config JSONs already read -- and LightGBM does not: its C API has no
-missing-value key at all, so `:missing` there signals `capability-unavailable` for *any*
-non-`NIL` value, a `NaN` included, even though a `NaN` is in fact what LightGBM's own
-ingestion path already treats as missing. A capability whose meaning depended on which value
-was passed could not be stated by `backend-supports-p` at all -- it answers about the
-backend, and never sees the argument. The capability gate also fires *first*, by design: a
-non-`real` `:missing` on LightGBM signals `capability-unavailable`, not
-`unsupported-argument` -- the renderer's own type check is never reached there, since only a
-backend that passed the gate has a renderer left to reach.
+Both operations check the `:missing-value` capability before validating a non-`nil`
+sentinel. LightGBM signals `capability-unavailable` for every non-`nil` value, including
+a NaN or a string. XGBoost supports a real sentinel and signals `unsupported-argument`
+for values of other types. `backend-supports-p` reports the capability independently of
+the value you supply.
 
 ```lisp
 (ql:quickload '(:cl-gbdt :cl-gbdt/lightgbm/unified :cl-gbdt/xgboost/unified) :silent t)
@@ -1268,20 +1257,10 @@ the result it just wrote, as a list of integers in `array-dimensions` order, or 
 the backend states none. A caller who ignores it sees behaviour identical to before this
 feature existed.
 
-`:prediction-shape` is the capability, answerable through `backend-supports-p` and true on
-both vendored backends -- but **no operation refuses on it**. There is no argument asking for
-a shape, so a false answer would mean only that the second value is always `NIL`; `predict`
-would keep predicting exactly as it does today, on every `KIND`, dense or sparse. That is not
-the general rule for a capability in this API -- six of the ten registered capabilities
-are re-checked by the operation they gate and signal `capability-unavailable` when they read
-false: `:sparse-input`, `:missing-value`, `:categorical-features`, `:custom-objective` and
-`:custom-evaluation` (each documented above, on the operation that checks it -- the last two
-at [Custom objective](custom-training.md#custom-objective) and
-[Custom evaluation](custom-training.md#custom-evaluation)) and
-`:model-slicing` (see [Asking a backend what it
-can do](backends.md#asking-a-backend-what-it-can-do)). `:prediction-shape` is simply not one of
-those
-six, because it gates nothing a caller asks for.
+Both vendored backends report the `:prediction-shape` capability. The shape can still
+depend on `KIND`. An adapter with the capability set to false returns `nil` as the second
+value and can still return predictions. Other capabilities gate arguments or operations,
+such as `:sparse-input` for CSR matrices. See [the backend capability guide](backends.md#asking-a-backend-what-it-can-do).
 
 The two backends fill the second value from opposite directions. XGBoost's prediction entry
 points write an `out_shape`/`out_dim` pair, and `predict` reads that pair straight back and

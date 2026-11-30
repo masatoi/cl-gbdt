@@ -787,6 +787,72 @@ two groups.")
             (when dataset (cl-gbdt:free-dataset dataset))
             (cl-gbdt:close-backend backend)))))))
 
+(deftest xgboost-api-gblinear-rejects-prediction-iteration-limits
+  (with-backend-library (:xgboost)
+    (cl-gbdt:with-backend (backend (cl-gbdt:open-backend :xgboost))
+      (multiple-value-bind (matrix labels) (make-separable-dataset)
+        (let ((inverted (map 'vector (lambda (label) (- 1 label)) labels))
+              (parameters '(:objective "binary:logistic" :eval-metric "logloss"
+                            :booster "gblinear" :updater "coord_descent"
+                            :feature-selector "cyclic" :eta 0.5 :nthread 1 :verbosity 0)))
+          (cl-gbdt:with-dataset
+              (training (cl-gbdt:make-dataset backend matrix :label labels))
+            (cl-gbdt:with-dataset
+                (validation (cl-gbdt:make-validation-dataset training matrix :label inverted))
+              (multiple-value-bind (booster report)
+                  (cl-gbdt:train backend training :num-rounds 10 :parameters parameters
+                                 :valid-sets (list validation)
+                                 :early-stopping '(:dataset 1 :metric "logloss"
+                                                   :direction :lower-is-better :rounds 2))
+                (unwind-protect
+                     (let ((full (cl-gbdt:predict booster matrix)))
+                       (ok (< (cl-gbdt:booster-best-iteration booster)
+                              (cl-gbdt:training-report-num-rounds report)))
+                       (ok (signals (cl-gbdt:predict booster matrix :num-iteration :best)
+                                    'cl-gbdt:unsupported-argument))
+                       (ok (signals (cl-gbdt/xgboost:predict booster matrix :num-iteration 1)
+                                    'cl-gbdt:unsupported-argument))
+                       (ok (signals (cl-gbdt:predict booster matrix :num-iteration "1")
+                                    'cl-gbdt:unsupported-argument))
+                       (ok (predictions-agree-p full
+                                                (cl-gbdt:predict booster matrix :num-iteration 0)))
+                       (uiop:with-temporary-file (:pathname path :type "ubj")
+                         (cl-gbdt:save-model booster path)
+                         (cl-gbdt:with-booster (loaded (cl-gbdt:load-model backend path))
+                           (ok (predictions-agree-p full (cl-gbdt:predict loaded matrix)))
+                           (ok (signals (cl-gbdt:predict loaded matrix :num-iteration 1)
+                                        'cl-gbdt:unsupported-argument)))))
+                  (cl-gbdt:free-booster booster))))))))))
+
+(deftest xgboost-api-tree-iteration-limits-survive-saving-and-loading
+  (with-backend-library (:xgboost)
+    (dolist (booster-type '("gbtree" "dart"))
+      (cl-gbdt:with-backend (backend (cl-gbdt:open-backend :xgboost))
+        (multiple-value-bind (matrix labels) (make-separable-dataset)
+          (cl-gbdt:with-dataset (training (cl-gbdt:make-dataset backend matrix :label labels))
+            (cl-gbdt:with-booster
+                (booster (cl-gbdt:train backend training :num-rounds 3
+                                       :parameters (list* :booster booster-type :nthread 1
+                                                          *round-trip-booster-parameters*)))
+              (let ((full (cl-gbdt:predict booster matrix))
+                    (first-round (cl-gbdt:predict booster matrix :num-iteration 1)))
+                (ok (not (predictions-agree-p full first-round)))
+                (dolist (limit '("1" -1 #x100000001))
+                  (ok (signals (cl-gbdt/xgboost:predict booster matrix :num-iteration limit)
+                               'cl-gbdt:unsupported-argument)
+                      (format nil "rejects invalid iteration limit ~S" limit)))
+                (uiop:with-temporary-file (:pathname path :type "ubj")
+                  (cl-gbdt:save-model booster path)
+                  (cl-gbdt:with-booster (loaded (cl-gbdt:load-model backend path))
+                    (ok (predictions-agree-p
+                         first-round (cl-gbdt/xgboost:predict loaded matrix :num-iteration 1)))
+                    (setf (getf (cl-gbdt:backend-capabilities backend) :model-configuration) nil)
+                    (ok (signals (cl-gbdt:predict loaded matrix :num-iteration 1)
+                                 'cl-gbdt:capability-unavailable))
+                    (ok (predictions-agree-p full (cl-gbdt:predict loaded matrix)))
+                    (ok (predictions-agree-p
+                         full (cl-gbdt:predict loaded matrix :num-iteration 0)))))))))))))
+
 ;;; F2: `XGBoosterFeatureScore' reports a per-class matrix, not one score per feature, for
 ;;; a linear (`gblinear') booster's `:split' importance on a multi-class model -- see
 ;;; `cl-gbdt/src/xgboost/native''s `%check-feature-score-dim' for the full measurement

@@ -24,8 +24,9 @@ on any thread.
 
 Within that constraint, cl-gbdt keeps no shared mutable state on the path from a public call to
 the C library: a `dataset` or `booster` is a CLOS object wrapping one foreign pointer, and every
-operation on it reads that pointer and calls into the shared library. Nothing is interned,
-cached or pooled between calls. Several threads each building their OWN dataset and booster
+operation on it reads that pointer and calls into the shared library. The first iteration-limited
+XGBoost prediction caches the native model type on that booster. Several threads each building
+their OWN dataset and booster
 from the same already-open backend, and reading -- never writing -- the same input arrays, are
 safe under the corrected predicate above precisely because each thread's handles are its own:
 no thread's booster depends on any dataset another thread might free, so the lifetimes stay
@@ -127,11 +128,15 @@ responsibility. "The library probably handles it" is not an assumption this docu
 
 ## `with-backend`
 
+Given a feature `matrix` and its `labels`, nest the dataset and booster inside the backend lifetime.
+
 ```lisp
-(with-backend (backend (open-backend :xgboost))
-  (with-dataset (train (make-dataset backend matrix :label labels))
-    (with-booster (model (train backend train :num-rounds 10))
-      (predict model matrix))))
+(ql:quickload :cl-gbdt/xgboost/unified :silent t)
+
+(cl-gbdt:with-backend (backend (cl-gbdt:open-backend :xgboost))
+  (cl-gbdt:with-dataset (training (cl-gbdt:make-dataset backend matrix :label labels))
+    (cl-gbdt:with-booster (model (cl-gbdt:train backend training :num-rounds 10))
+      (cl-gbdt:predict model matrix))))
 ```
 
 [`with-backend`](../API-REFERENCE.md#cl-gbdt-with-backend) closes its backend on every exit from

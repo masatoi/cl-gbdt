@@ -51,8 +51,11 @@ Training uses squared error; the custom validation metric weights absolute error
 | Weighted MAE | 0.7451 | 0.6210 | 0.6221 |
 | Mean peak underprediction | 1.2744 | 1.2402 | 1.2433 |
 
-The test set has 29,020 peaks. The optional custom objective penalizes underprediction
-of a peak three times as heavily and supplies gradient and Hessian. On its smaller
-training subset, MAE / mean peak underprediction were 0.5722 / 1.0311 kW for
-LightGBM and 0.5902 / 1.0463 kW for XGBoost. Since training sets differ, this does
-not isolate the objective's effect. Results are untuned and cover one household.
+The test set has 29,020 peaks, with targets of at least 2 kW. Mean peak underprediction
+is the signed mean of `target - prediction` across all peaks. A positive value
+indicates average underprediction and a negative value indicates average overprediction.
+The optional custom objective penalizes underprediction of a peak three times as
+heavily and supplies gradient and Hessian. On its smaller training subset,
+MAE / mean peak underprediction were 0.5722 / 1.0311 kW for LightGBM and
+0.5902 / 1.0463 kW for XGBoost. Since training sets differ, this does not isolate
+the objective's effect. Results are untuned and cover one household.

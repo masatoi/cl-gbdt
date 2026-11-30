@@ -32,8 +32,10 @@ at commit `125090b731479d1566bdd8b7ad1cf674fdb2bb1e`. The recorded CSV's SHA-256
 `76274b691b16a6c49d3f159c883398e03ccd6d1ee12d9d8ee38f4b4b98551a89`, and the downloader checks
 the ZIP holding it, whose SHA-256 is
 `d9ade8e5a6c7b39cf3afef2de0fc10ecf9337c2cebdc6cc59a54b1d9dce007cc`; identity with
-Kaggle's copy was not checked. To supply your own file, put it at `data/creditcard.csv`
-or set `CL_GBDT_CREDIT_CSV` to its pathname before loading `prepare.lisp`.
+Kaggle's copy was not checked. To use a local copy of the original dataset, put it at
+`examples/credit-card-fraud/data/creditcard.csv` from the repository root or set
+`CL_GBDT_CREDIT_CSV` to its pathname before loading `prepare.lisp`. Preparation
+requires all 284,807 transactions, including exactly 492 frauds.
 
 Evaluation stages `output/metrics.sexp` and `output/precision-recall.svg` together;
 a failure restores earlier reports when possible. If recovery fails or a process stops

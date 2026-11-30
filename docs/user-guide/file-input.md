@@ -41,11 +41,10 @@ The reverse direction does not crash, but is silently wrong instead: a real libs
 `:csv` returns a 4-row, 1-column dataset with no label and a success code. Measurement went on to
 find that dmlc's own URI syntax is richer than a short list of reserved characters can enumerate
 ahead of it: a directory is a file list to dmlc, not an error; `;` splits one URI into several
-paths, each read; a glob character expands. `create-dataset-from-file` closes all of it the same
-way rather than adding one more guard per shape found: `PATH` is resolved to a single `truename`
-exactly once, and that one resolution -- never the caller's own designator a second time -- is
-both what gets classified and what the URI is composed from, so the file dmlc opens is provably
-the file this wrapper looked at, not merely probably. Every verdict but an exact match with the
+paths, each read; a glob character expands. `create-dataset-from-file` resolves `PATH` to a
+single `truename` and uses that pathname for both classification and URI construction.
+Classification and native loading open the path separately. Keep the file in place and
+complete until loading finishes. Every verdict but an exact match with the
 declared `FORMAT` is refused with `file-format-mismatch` -- naming the path, the declared format
 and the detected one -- including a `PATH` this wrapper could not resolve to one existing file at
 all (missing, wild, or a symlink to nowhere), or that resolved to a directory: none of that is
@@ -96,12 +95,9 @@ boundaries correctly recovered -- but `cl-gbdt/lightgbm:create-dataset-from-file
 identical file signals `foreign-call-error` with LightGBM's own `"Input format error when
 parsing as LibSVM"`, a limitation of that library's own parser rather than of either wrapper.
 
-**XGBoost's text-file path is deprecated upstream.** Every text-file attempt, including one this
-wrapper's own gate refuses, prints once per process, to stderr: `WARNING: .../data.cc:963: Text
-file input has been deprecated since 3.1`. It is published anyway, because
-`ffi-spec/ABI-BLACKLIST.md` names `XGDMatrixCreateFromURI` as `XGDMatrixCreateFromFile`'s own
-replacement, in its moot table -- wrapping it is what makes that recommendation reachable
-rather than a dead pointer, not a bet against the deprecation.
+**XGBoost deprecated text input in 3.1.** On XGBoost 3.4.1 the native text loader
+emits a warning on standard error once per process. When the Lisp wrapper rejects
+a call before native loading, it signals the corresponding Lisp condition.
 
 Neither function takes a `LABEL`, `WEIGHT`, `GROUP` or `FEATURE-NAMES` argument at all: the file
 already carries whatever `create-dataset`'s caller would otherwise pass separately, and by the

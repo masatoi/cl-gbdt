@@ -55,7 +55,9 @@ the native parameters and early-stopping settings directly."))
 MATRIX is either a dense matrix -- anything `with-foreign-matrix' accepts -- or a
 `csr-matrix', the sparse compressed-sparse-row form `make-csr-matrix' builds. LABEL is the
 target vector, GROUP the group sizes for ranking, and FEATURE-NAMES a list of feature name
-strings. PARAMETERS is a plist passed through to the backend.
+strings. LightGBM accepts native dataset settings in the PARAMETERS plist.
+XGBoost signals `unsupported-argument' for non-NIL PARAMETERS and exposes supported
+creation options through dedicated keywords such as :MISSING.
 
 Omit WEIGHT or pass NIL or an empty vector to use the backend's default weights. For ordinary
 regression and classification, both LightGBM and XGBoost take one weight per row. With grouped
@@ -104,19 +106,12 @@ a policy: it says which number means missing and does not turn missing handling 
 nor make zero mean missing. A backend's own flags for those -- LightGBM's `use_missing' and
 `zero_as_missing' -- stay where they are, reachable through PARAMETERS.
 
-MISSING is a `real' or NIL, and anything else signals `unsupported-argument' naming
-`:missing'. NIL, the default, is the backend's own default sentinel and is exactly what
-every call got before this argument existed: a caller who passes nothing gets the same
-dataset, and the same trained numbers, as before.
-
-A non-NIL MISSING needs BACKEND's `:missing-value' capability, which `make-dataset'
-re-checks itself: a caller who never asked `backend-supports-p' gets
-`capability-unavailable' rather than an argument silently ignored, and no backend ever falls
-back to its own sentinel instead. XGBoost provides the capability -- the sentinel is a key
-in the config JSON its dataset-creation entry points read. LightGBM does not, and signals for
-ANY non-NIL value including a NaN it would in fact honour: its C API has no missing-value key
-at all, and a capability whose answer depended on which value was passed could not be stated
-by `backend-supports-p'.
+NIL uses the backend's default missing-value handling. For any non-NIL MISSING,
+`make-dataset' checks BACKEND's `:missing-value' capability before validating the type.
+LightGBM signals `capability-unavailable' for every non-NIL value, including a NaN.
+XGBoost supports real sentinels and signals `unsupported-argument' naming `:missing'
+for values of other types. Its dataset-creation entry points receive the sentinel
+in the config JSON.
 
 Measured, and worth knowing before choosing a sentinel: XGBoost compares MISSING against the
 data at SINGLE precision, whatever MATRIX's own element type. Two `double-float's that round
@@ -167,12 +162,11 @@ trees carrying the category sets they split on rather than re-deriving them from
 asked about. Naming the columns again at prediction time would be a second place for the same
 statement to be wrong.
 
-REFERENCE, when supplied, is an existing dataset from the same backend whose bin mapper
-the new dataset aligns to instead of computing its own. A validation dataset destined
-for `train''s :VALID-SETS must be built with the training dataset as its REFERENCE, or
-the backend will refuse to attach it: two independently-binned datasets are not
-comparable, and LightGBM, for example, rejects LGBM_BoosterAddValidData outright when
-the bin mappers differ.
+For LightGBM, a non-NIL REFERENCE is an existing dataset from the same backend
+whose bin mapper the new dataset shares. Training accepts validation datasets
+with compatible bins, including independently built datasets when their bins match.
+Use `make-validation-dataset' or pass the training dataset as REFERENCE to ensure
+alignment. XGBoost signals `unsupported-argument' for a non-NIL REFERENCE.
 
 Free the result with `free-dataset' or wrap it in `with-dataset'."))
 
@@ -215,11 +209,9 @@ Free the booster with `free-booster' or wrap it in `with-booster'. `with-booster
 the primary value only, so a caller who wants the report has to use `multiple-value-bind'
 and free the booster itself.
 
-RECORD-HISTORY, T by default, decides whether the run is recorded at all. A caller who
-ignores the secondary value receives the same booster, and the same conditions, either
-way -- but not at the same price. With RECORD-HISTORY true, `train' reads the whole
-evaluation once per iteration, for every dataset the booster holds, and that read is not
-free: it measurably lengthens `train'. Measured over 500 rounds on 2000 rows x 20 columns
+RECORD-HISTORY, T by default, records the evaluation for every attached dataset once per
+iteration. It adds the cost of reading those metrics and can surface evaluation errors
+even when all updates would succeed. Measured over 500 rounds on 2000 rows x 20 columns
 with two metrics configured, recording roughly DOUBLED LightGBM's wall-clock `train' time,
 with and without a validation set, and added roughly 70-80% to XGBoost's with one
 validation set; XGBoost with none stayed inside the measurement noise, that backend
@@ -243,8 +235,8 @@ evaluation path errors while its update path does not now fails the whole run. P
 RECORD-HISTORY NIL to train such a configuration, which is the behaviour a caller had
 before `train' recorded anything.
 
-EARLY-STOPPING, NIL by default, ends the run once a watched metric stops improving. It is
-a plist and all four of its keys are required:
+EARLY-STOPPING defaults to NIL. To stop the run when a watched metric stops
+improving, supply a proper plist containing all four required keys.
 
   :METRIC     a string, the metric to watch, spelled the way this backend spells it in
               `evaluation' -- LightGBM's \"binary_logloss\", XGBoost's \"logloss\".
@@ -257,10 +249,10 @@ a plist and all four of its keys are required:
   :ROUNDS     a positive integer: how many consecutive iterations may fail to improve on
               the best value seen so far before the run stops.
 
-Anything else -- a key missing, a metric that is not a string, :ROUNDS zero -- signals
-`unsupported-argument' before the first iteration runs. So does a :METRIC this booster
-never reports, at the end of the first iteration, which is the first moment there is a
-real evaluation to check the name against.
+A malformed plist, a missing required key, or an invalid required value signals
+`unsupported-argument' before the first iteration runs. A :METRIC absent from
+the watched dataset's evaluation signals `unsupported-argument' when the first
+evaluation becomes available.
 
 :DIRECTION is required, and is not inferred, because neither library exposes it: nothing
 in either C API says whether a metric improves upward or downward, and deciding it from
@@ -369,12 +361,11 @@ functions agree; on XGBoost SCORES is itself a prediction pass over the dataset'
 so agreeing says that DMatrix and a fresh one built from the same rows answer alike. Neither
 backend's figure stands in for the other's and the two are not compared.
 
-Under a custom OBJECTIVE the two backends then part company, and it is the divergence
-OBJECTIVE's own paragraphs above already describe rather than a new one. On LightGBM
-`objective=none' leaves no transform to apply, so :NORMAL and :RAW become the same numbers and
-SCORES coincides with what OBJECTIVE was handed. On XGBoost nothing is rewritten, so a
-configured `binary:logistic' goes on transforming and the two stay apart: one run in which
-EVALUATION reads probabilities while OBJECTIVE reads the margin behind them.
+OBJECTIVE reads pre-update scores, and EVALUATION reads post-update scores.
+With a custom OBJECTIVE on LightGBM, `objective=none' makes :NORMAL and :RAW
+predictions agree for the same model state, so both callbacks receive raw scores.
+XGBoost retains the configured transform. With `binary:logistic', OBJECTIVE
+reads pre-update margins and EVALUATION reads post-update probabilities.
 
 A NIL VALUE means \"not computable this iteration\" -- a fold whose denominator was zero,
 a metric undefined before some minimum number of rows has a prediction. It is recorded in
@@ -536,28 +527,25 @@ not a formality: MATRIX is the only thing `predict' takes, and a dataset is not 
 accepted forms, so building the rows into a dataset with `make-dataset' does not lead to a
 prediction at all.
 
-NUM-ITERATION limits
-how many trees are used: nil uses all of them, an integer uses that many, and `:best'
-resolves to BOOSTER's own `booster-best-iteration' -- the iteration an `:early-stopping'
-`train' run judged best -- before either of those. Signals `unsupported-argument' naming
-NUM-ITERATION when `:best' is given and `booster-best-iteration' is NIL: BOOSTER was
-never trained with `:early-stopping', or that run never determined a best iteration at
-all -- see `train''s docstring for when that happens even with `:early-stopping'
-supplied. NIL keeps meaning \"every round\" on every booster, including one with a best
-iteration to resolve `:best' against; `:best' is an additional accepted value, never a
-new default. It means the same thing for a `csr-matrix' as for a dense matrix on both
-backends.
+A positive NUM-ITERATION selects a prefix of boosting rounds. A round can contain
+several trees. NIL or zero uses all rounds. `:best' uses BOOSTER's recorded
+`booster-best-iteration' and includes that round. Without a recorded best round
+it signals `unsupported-argument'. These options apply to dense and CSR matrices.
 
-MISSING names the value in MATRIX that means *missing*, exactly as `make-dataset''s own
-MISSING names it in a training matrix: a `real' or NIL, `unsupported-argument' naming
-`:missing' for anything else, and NIL -- the default -- the backend's own sentinel, so a
-caller who passes nothing gets the predictions they always got. A non-NIL MISSING needs
-BOOSTER's backend's `:missing-value' capability, which `predict' re-checks ITSELF rather
-than inheriting any check `make-dataset' made: the two operations check it separately, and
-a backend could provide it for one and not the other. It says the same thing about a
-`csr-matrix' as about a dense matrix -- a STORED value equal to it is missing -- and says
-nothing about an entry a `csr-matrix' omits, which each library goes on reading its own way
-as described above.
+XGBoost validates NUM-ITERATION against its native layer index range. In addition to
+NIL and `:best', it accepts integers from 0 through 2147483647. Any other value
+signals `unsupported-argument'. A positive limit, including one resolved from
+`:best', requires `:model-configuration'. If the library lacks that capability,
+`predict' signals `capability-unavailable'. XGBoost honors the limit for `gbtree' and
+`dart'. A `gblinear' or unrecognized booster type signals `unsupported-argument'.
+
+MISSING is the sentinel in MATRIX, with NIL selecting the backend's default.
+For any non-NIL MISSING, `predict' checks BOOSTER's `:missing-value' capability
+before validating the type, independently of the check in `make-dataset'.
+LightGBM signals `capability-unavailable' for every non-NIL value. XGBoost
+supports real sentinels and signals `unsupported-argument' naming `:missing'
+for values of other types. The sentinel applies to stored values in dense and
+CSR matrices. Omitted CSR entries keep the backend-specific meaning described above.
 
 Nothing ties MISSING here to the MISSING the dataset BOOSTER was trained from was built
 with. XGBoost, the backend that provides the capability, does not record a dataset's
@@ -573,14 +561,10 @@ exactly what it has always been: the second value was added beside it and change
 dimensions nor its elements, for any KIND, dense or sparse.
 
 The SECOND is the SHAPE the backend states for that result -- a list of integers in
-`array-dimensions' order -- or NIL where the backend states none. A NIL here is not an error
-and nothing signals: the `:prediction-shape' capability (see `backend-supports-p') is what says
-whether a backend states one, and NO OPERATION REFUSES ON IT. The three capabilities this
-protocol's operations do refuse on -- `:sparse-input', `:missing-value' and
-`:categorical-features', each documented above on the operation that checks it -- gate an
-ARGUMENT, and refusing is how a caller learns the argument will not be honoured. There is no
-argument asking for a shape, so a backend that answers false returns NIL here and predicts
-exactly as it otherwise would.
+`array-dimensions' order -- or NIL where the backend states none. The
+`:prediction-shape' capability (see `backend-supports-p') indicates that the backend
+can supply shape metadata. Availability can also depend on KIND. A backend without
+the capability still predicts and returns NIL in the second value.
 
 A stated shape describes the same elements the first value holds, and may have MORE axes
 than the first value's two. Measured on XGBoost: `:normal' and `:raw' report exactly the first

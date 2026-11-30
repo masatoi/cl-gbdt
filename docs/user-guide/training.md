@@ -172,8 +172,9 @@ validation sets sharing a name train and report normally, distinguished by index
 
 ### Stopping early: `:early-stopping`
 
-`train` takes `:early-stopping`, a plist that ends the run once a watched metric stops
-improving. All four keys are required, with no default for any of them:
+`train` takes `:early-stopping`, a proper property list that ends the run once a watched
+metric stops improving. A malformed list, a missing required key, or an invalid value
+for a required key signals `unsupported-argument`. Supply all four keys.
 
 | Key | Meaning |
 |---|---|
@@ -205,11 +206,20 @@ there is no cheaper middle path to offer a caller who asks for both.
 
 ### `:num-iteration :best`
 
-`predict` and `save-model` accept `:num-iteration :best` on both backends.
-They use the booster's recorded `booster-best-iteration`, the same 1-based
-round found in the training report, and include that round. A reloaded model
-saved this way uses the saved rounds when you call `predict` with its default
-`:num-iteration nil`. The original booster still contains every round.
+`predict` and `save-model` accept `:num-iteration :best` for supported models.
+They include every boosting round through the recorded `booster-best-iteration`,
+the 1-based round in the training report. A reloaded model saved this way uses
+the saved rounds when you call `predict` with its default `:num-iteration nil`.
+The original booster still contains every round.
+
+For `predict`, a positive integer selects a prefix of boosting rounds. A round can
+contain several trees. Use `nil` or zero for all rounds. XGBoost accepts integer
+limits from 0 through 2,147,483,647 and signals `unsupported-argument` for other
+values besides `nil` and `:best`. It checks the model type before applying a
+positive limit, including one selected by `:best`. Tree boosters
+`gbtree` and `dart` support limits. `gblinear` and unrecognized booster types signal
+`unsupported-argument`. If the loaded library lacks `:model-configuration`, a positive
+limit signals `capability-unavailable`.
 
 If the booster has no recorded best iteration, `:best` signals
 `unsupported-argument`. This occurs when training had no `:early-stopping`,

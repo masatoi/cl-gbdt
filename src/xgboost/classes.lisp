@@ -68,6 +68,7 @@
   (:export #:xgboost-backend
            #:xgboost-dataset
            #:xgboost-booster
+           #:%xgboost-booster-type
            #:%xgboost-foreign-library))
 
 (in-package #:cl-gbdt/src/xgboost/classes)
@@ -95,7 +96,10 @@ unified backend protocol."))
 (defclass xgboost-dataset (dataset) ()
   (:documentation "A dataset (a DMatrix) held by the XGBoost library."))
 
-(defclass xgboost-booster (booster) ()
+(defclass xgboost-booster (booster)
+  ((booster-type :initform nil
+                 :accessor %xgboost-booster-type
+                 :documentation "Native booster type read for iteration-limited prediction."))
   (:documentation "A booster held by the XGBoost library."))
 
 (defmethod initialize-backend ((backend xgboost-backend) &key path)
