@@ -20,25 +20,37 @@ Then:
 (asdf:test-system :cl-gbdt/tests)
 ```
 
-or, from the shell (this project does not put `sbcl` on `PATH`; use `ros run`):
+For a shell run with the same exit status as CI, use the project runner.
 
 ```bash
-ros run -- --non-interactive \
-  --eval '(ql:quickload :cl-gbdt/tests :silent t)' \
-  --eval '(asdf:test-system :cl-gbdt/tests)'
+CL_GBDT_TEST_SYSTEM=cl-gbdt/tests ros run -- --non-interactive \
+  --load tools/ci/run-tests.lisp
 ```
 
-No shared library is required: every test in this branch runs against the
-generated bindings' source text, a mock backend, or in-process data structures
-(design doc section 12, layer 1). Rove prints one line per test *suite*, not per
-`deftest` form -- read the printed test names rather than trusting the "N tests
-completed" count.
+The unit suite needs no shared library. It uses the generated bindings' source
+text, mock backends and in-process data structures. Rove's "N tests completed"
+summary counts test files. The output also lists the individual `deftest` forms.
 
 To run a single test from the REPL:
 
 ```lisp
 (rove:run-test 'cl-gbdt/tests/backend::some-test-name)
 ```
+
+### Running the backend conformance tests
+
+`cl-gbdt/conformance` provides the reusable runner for third-party backends.
+Run `cl-gbdt/tests/conformance` in a fresh process so it can verify that its
+independent test adapter works without either built-in adapter loaded.
+
+```bash
+CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/conformance ros run -- --non-interactive \
+  --load tools/ci/run-tests.lisp
+```
+
+For a focused MCP run, use `run-tests` on that system in a fresh worker.
+The functional suite also runs the reusable checks against the two native
+adapters. [Testing a third-party backend](docs/user-guide/backends.md#testing-a-third-party-backend)
 
 ### Running the executable specifications
 
@@ -104,29 +116,30 @@ This system is SBCL-only: both round trips pin arrays with `sb-sys` primitives
 directly, unlike `src/data.lisp`'s `#+sbcl`-guarded idiom, and have no portable
 fallback.
 
-Run `./tools/fetch-libs.sh` first to vendor the libraries into `vendor/`. Then:
+Run `./tools/fetch-libs.sh` first to vendor the libraries into `vendor/`.
+Then run the functional suite through the project runner.
 
 ```bash
-ros run -- --non-interactive \
-  --eval '(ql:quickload :cl-gbdt/tests/functional :silent t)' \
-  --eval '(asdf:test-system :cl-gbdt/tests/functional)'
+CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/functional ros run -- --non-interactive \
+  --load tools/ci/run-tests.lisp
 ```
 
-A backend whose library is missing skips rather than fails, naming
-`./tools/fetch-libs.sh` in the skip message -- `vendor/` is git-ignored, so a fresh
-clone legitimately has neither library yet. `CL_GBDT_LIGHTGBM_LIB` and
-`CL_GBDT_XGBOOST_LIB` override discovery, for pointing the suite at a system-wide
-install instead of the vendored copy.
+Individual tests skip when their backend library is missing, naming
+`./tools/fetch-libs.sh` in the skip message. The CI runner fails if either library
+was never opened. `vendor/` is git-ignored, so a fresh clone has neither library.
+Use `CL_GBDT_LIGHTGBM_LIB` and `CL_GBDT_XGBOOST_LIB` to point the suite at
+system-wide installations.
 
 ## Continuous integration
 
 Three workflow files below, though only two carry a badge above — a GitHub Actions badge
 covers a whole workflow file, not a job, which is why the two badges report independently:
 
-- `.github/workflows/test.yml` runs both suites on Linux x86_64, Linux aarch64 and macOS
-  aarch64. The matrix is the point: the bindings are generated on one machine and
-  committed, so passing on that machine proves little. macOS is also the only place the
-  `.dylib` discovery path is exercised at all.
+- The main job in `.github/workflows/test.yml` runs the unit suite, the independent
+  conformance suite and the executable specifications in separate library-free
+  processes. It then installs the backend libraries and runs the functional and
+  example suites. This runs on Linux x86_64, Linux aarch64 and macOS aarch64,
+  including macOS's `.dylib` discovery path.
 - The same workflow's `version-matrix` job (task 4) reruns layer 2 -- only layer 2, since
   layer 1 needs no library and gains nothing from repetition -- against the endpoints of the
   recorded compatible-version range: LightGBM 4.0.0 and XGBoost 2.0.0, each against the other
@@ -153,16 +166,9 @@ covers a whole workflow file, not a job, which is why the two badges report inde
   LightGBM version and an XGBoost version load two independent shared libraries with no
   interaction between them, so each axis's own endpoints are varied one at a time against the
   other's pinned version, not against each other's endpoints too.
-- The same `test` job also runs the executable specifications on all three platforms:
-  after layer 1, an `Install cl-spec` step (`./tools/fetch-cl-spec.sh`) and then
-  `Executable specifications - cl-spec contracts at a fixed seed`, which runs
-  `cl-gbdt/tests/specs` through `tools/ci/run-tests.lisp` like the other two layers. See
-  [Running the executable specifications](#running-the-executable-specifications).
-- `.github/workflows/lint.yml` runs the static checks on one target, since nothing they
-  look at varies by machine. It installs cl-spec too, with its own `Install cl-spec` step,
-  because the leaf-system and reachability checks load every system this repository
-  declares, and its warnings-free compile covers `cl-gbdt/specs`, `cl-gbdt/specs/check-it`
-  and `cl-gbdt/tests/specs`.
+- `.github/workflows/lint.yml` runs the static checks on Linux x86_64. It installs
+  cl-spec because the dependency checks and forced compilation also cover the
+  executable-specification systems.
 - `.github/workflows/upstream.yml` asks PyPI once a week — and on every push to master —
   whether LightGBM or XGBoost has released, and answers in the same run whether cl-gbdt
   could take the new version. **It does not run on pull requests**, and it has no README
@@ -171,17 +177,38 @@ covers a whole workflow file, not a job, which is why the two badges report inde
   thing, so which job is red says which of four things happened — see
   [When the upstream workflow is red](#when-the-upstream-workflow-is-red) below.
 
-The logic lives in scripts rather than in the YAML, so the same checks run locally. **This is
-the whole set — every script under `tools/ci/`, in the order CI runs them.** Run the block
-before opening a pull request, and add a line here whenever `tools/ci/` gains a script:
+Run the checks below before opening a pull request. The command blocks follow
+the order of the separate workflows after checkout and Roswell setup.
+
+### Test workflow
 
 ```bash
 CL_GBDT_TEST_SYSTEM=cl-gbdt/tests ros run -- --non-interactive \
-  --load tools/ci/run-tests.lisp          # layer 1
+  --load tools/ci/run-tests.lisp
+CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/conformance ros run -- --non-interactive \
+  --load tools/ci/run-tests.lisp
+./tools/fetch-cl-spec.sh
 CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/specs ros run -- --non-interactive \
-  --load tools/ci/run-tests.lisp          # specifications, needs ./tools/fetch-cl-spec.sh
+  --load tools/ci/run-tests.lisp
+# On macOS, install the OpenMP runtime with brew install libomp.
+./tools/fetch-libs.sh
 CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/functional ros run -- --non-interactive \
-  --load tools/ci/run-tests.lisp          # layer 2, needs ./tools/fetch-libs.sh first
+  --load tools/ci/run-tests.lisp
+ros run -- --non-interactive --load tools/ci/run-example-tests.lisp
+```
+
+The example harness runs each `examples/tests*.lisp` entry in a child SBCL.
+See the setup for providing current ASDF to the children.
+[Example test setup](examples/README.md#setup)
+
+### Lint workflow
+
+Make `mallet` and `trivial-glob` available to ASDF at the commits pinned in
+the lint workflow. The linter needs the current ASDF installed above.
+[Lint workflow](.github/workflows/lint.yml)
+
+```bash
+./tools/fetch-cl-spec.sh
 ros run -- --non-interactive --load tools/ci/lint.lisp
 ros run -- --non-interactive --load tools/ci/check-leaf-systems.lisp
 ros run -- --non-interactive --load tools/ci/check-source-reachability.lisp
@@ -196,6 +223,9 @@ ros run -- --non-interactive --load tools/ci/check-doc-links.lisp
 ros run -- --non-interactive --load tools/ci/check-support-matrix.lisp
 ```
 
+The workflow then force-compiles the declared systems and fails on compiler
+warnings or errors. [Compile step](.github/workflows/lint.yml)
+
 Several of those are source scans rather than loads. `check-layer-separation.lisp` proves no
 Layer 1 system reaches the unified API (see [Systems](README.markdown#systems));
 `check-float-traps.lisp` proves
@@ -205,12 +235,9 @@ C entry point `ffi-spec/ABI-BLACKLIST.md` rules out, that every import a backend
 declared in its `*required-symbols*` or `*optional-symbols*`, and that every capability
 either list declares is registered in `*known-capabilities*`.
 
-**`check-doc-links.lisp` and `check-support-matrix.lisp` are this branch's own additions,
-and they guard documentation rather than code.** `check-doc-links.lisp` resolves every
-relative Markdown link in the tracked docs -- the file part against the linking file's own
-directory, and the `#fragment`, where there is one, against the target's headings under
-GitHub's slug rule -- because the README split turned a handful of cross-references into
-dozens and nothing in CI had ever read a Markdown file before. `check-support-matrix.lisp`
+`check-doc-links.lisp` resolves relative Markdown links in the guides it lists.
+It resolves paths against the linking file's directory and checks heading fragments
+using GitHub's slug rule. `check-support-matrix.lisp`
 proves the CI-verified column of the README's supported-environments table names exactly
 the versions CI actually runs -- the union of `ffi-spec/VERSIONS`'s pin and
 `.github/workflows/test.yml`'s `version-matrix` job, checked in both directions, so a
@@ -219,22 +246,18 @@ does not. The "Also measured" column is deliberately outside its reach, being
 hand measurement rather than anything a machine can re-derive. Both scripts fail the build
 rather than warning, on the same terms as every check above them.
 
-Two things the test scripts do that the plain commands above do not, and that CI needs:
+`tools/ci/run-tests.lisp` calls `rove:run` and turns a false result into a nonzero
+process status. The unit, functional and specification ASDF `test-op` definitions
+return Rove's result without signalling on failure, so a shell run using
+`asdf:test-system` alone can exit successfully after test failures. The
+independent conformance system's `test-op` explicitly signals on a false result.
 
-- **They exit non-zero when a test fails.** `asdf:test-system` exits 0 regardless, so a job
-  invoking it directly would be permanently green. `rove:run` returns false on failure and
-  the script turns that into a status.
-- **They check which foreign libraries were opened.** Layer 1 must open none; layer 2 must
-  open both. rove counts a skip as pending rather than as a failure, so a functional run in
-  which every library-dependent test skipped for want of `vendor/` still exits green and still
-  reports each test file as completed — the summary reads the same as one where both libraries
-  really were called. The difference has to be asserted rather than inferred.
+The runner also checks test discovery and foreign-library use. The unit,
+conformance and specification processes must open no shared library, and the
+functional process must open both backend libraries. Rove can report a completed
+suite even when library-dependent tests were skipped.
 
-`tools/ci/lint.lisp` runs mallet *and* a column-width check, because mallet does not check
-line length — a 132-column file passes it without comment. mallet is not in the Quicklisp
-dist; the workflow clones it into `~/.roswell/local-projects/`, pinned, and a current ASDF is
-installed first because Roswell ships 3.3.1, which predates `:local-nicknames` in
-`uiop:define-package`.
+`tools/ci/lint.lisp` runs mallet and a separate column-width check.
 
 **`tools/ci/check-leaf-systems.lisp` loads every leaf system alone, each in its own fresh
 `ros run` subprocess.** This guards the principal risk this library's
@@ -248,14 +271,13 @@ that failure is order-dependent, loading every leaf into one shared image — th
 undeclared dependency. Each leaf therefore gets a subprocess with a fresh image, where nothing
 but what it declares is on hand.
 
-The check also doubles as the enforcement mechanism for this project's naming convention: **a
-leaf system's name is `cl-gbdt/` followed by its path from the repository root, extension
-dropped** — `src/lightgbm/c-api.lisp` names `cl-gbdt/src/lightgbm/c-api`, and its
-`uiop:define-package` form must name that same symbol. The checker derives its list of systems
-to check from the filesystem (every `.lisp` file under `src/` and `tests/`, generated files
-included) rather than from a hardcoded list, so a new file is picked up automatically the next
-time CI runs — a contributor adding one only needs to follow the path-is-the-name rule and give
-the package the `defpackage` clauses its file actually needs.
+For package-inferred files, **a leaf system's name is `cl-gbdt/` followed by its
+path from the repository root, with the extension dropped**. For example,
+`src/lightgbm/c-api.lisp` declares the package `cl-gbdt/src/lightgbm/c-api`. The
+leaf checker finds all `.lisp` files under `src/`, `tests/` and `specs/`.
+The source-reachability check scans those roots plus `conformance/`. The
+`cl-gbdt/conformance` system loads `conformance/suite.lisp` through an explicit
+`:components` entry in `cl-gbdt.asd`.
 
 **On macOS the functional tests also need `brew install libomp`.** The macOS wheels link
 against `@rpath/libomp.dylib` and, unlike the manylinux ones, do not vendor an OpenMP

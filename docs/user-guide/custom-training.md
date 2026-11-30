@@ -595,12 +595,12 @@ same rows answer alike -- also measured to `0.0` on both datasets, and `0.756` a
 `:raw` under `binary:logistic` after five iterations
 (`src/xgboost/native.lisp`). Neither figure stands in for the other's,
 and the two are not compared -- policy section 13; what they share is only that both
-backends' SCORES equal `predict :kind :normal`'s. Under a custom `:objective` the two then
-part company exactly as [Custom objective](#custom-objective) already describes: LightGBM
-forces `objective=none`, so `:normal` and `:raw` coincide there and SCORES equals what
-`:objective` was handed, while XGBoost rewrites nothing, so a configured `binary:logistic`
-keeps transforming and `:evaluation` reads probabilities while `:objective` reads the margin
-behind them, in the same run.
+backends' SCORES equal `predict :kind :normal` for the model after the current update.
+With a [custom objective](#custom-objective), LightGBM uses `objective=none`, so
+both callbacks receive raw scores. The objective sees the model before the update and
+evaluation sees it after the update. XGBoost retains the configured transform, so with
+`binary:logistic` the objective sees pre-update margins and evaluation sees post-update
+probabilities.
 
 A custom metric's values become **series of their own** in the report, one per (INDEX, NAME)
 pair, indistinguishable in shape from the library's own -- so `:early-stopping` can watch one

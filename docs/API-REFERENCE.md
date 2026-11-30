@@ -412,7 +412,10 @@ true, and it is the ONE name here whose two true answers come out of DIFFERENT L
 LightGBM probes it, XGBoost declares it. See the paragraph on where a re-checked name's answer
 comes from, below, which that shape is the sole exception to.
 
-It is not the odd member of an otherwise uniform list. SIX of the ten names here are
+`:model-configuration' lets XGBoost inspect a booster's kind before honoring a positive
+prediction iteration limit. It is probed through XGBoosterSaveJsonConfig.
+
+The following capabilities are
 re-checked by the operation they gate, each signalling `capability-unavailable' for an argument
 it cannot honour: `:missing-value', `:categorical-features', `:custom-objective' and
 `:custom-evaluation', in both backends' `protocol.lisp' -- the last two
@@ -420,8 +423,9 @@ by `%check-custom-objective' and `%check-custom-evaluation', off `train''s :OBJE
 :EVALUATION -- plus `:sparse-input' and `:model-slicing', which are re-checked a layer down
 in `api.lisp': `%check-sparse-input', in both backends' copy of that file, gates
 `create-dataset' and `predict', the two operations that choose a sparse entry point, and
-`:model-slicing' gates `slice-model' in XGBoost's. Those six are the whole of
-it -- `:evaluation-history', `:early-stopping' and `:multidimensional-feature-score' are
+`:model-slicing' gates `slice-model' in XGBoost's. XGBoost checks
+`:model-configuration' when prediction requests a positive iteration limit.
+`:evaluation-history', `:early-stopping' and `:multidimensional-feature-score' are
 re-checked nowhere (the third has no backend answering it true at all, and
 `%check-feature-score-dim', which is where a multidimensional score is rejected, signals
 `unsupported-argument' off what the library reported at runtime rather than off the
@@ -430,14 +434,15 @@ capability).
 answer means the second value is always NIL while `predict' otherwise behaves exactly as it
 always did. That is not the silent fallback policy section 7 forbids -- section 7 protects a
 caller who asked for something and would otherwise have it quietly dropped, and here nothing was
-asked for -- and a re-check added for symmetry with those six would make `predict' signal
+asked for -- and re-checking it would make `predict' signal
 outright on a backend that simply has less to say.
 
 Where a re-checked name's answer COMES from varies and does not affect that split: a backend
 declares it in `*provided-capabilities*' when nothing is left to look up, and names its C
 functions in `*optional-symbols*' when a library that opens perfectly well can still lack
-them -- `:sparse-input', `:model-slicing' and `:custom-objective' are probed that way on every
-backend providing them, `:missing-value' and `:categorical-features' declared.
+them. Backends probe `:sparse-input', `:model-slicing', `:custom-objective' and
+`:model-configuration' where provided. They declare `:missing-value' and
+`:categorical-features' directly.
 
 `:custom-evaluation' is the one name that is BOTH, and that is a fact about the two LIBRARIES
 rather than a disagreement between the two backends about what the capability means. Each
@@ -1560,9 +1565,8 @@ blank-only file returns a silent 0x0 DMatrix under either declared format. Both 
 here too -- the first because `detect-file-format' answers `:libsvm', not `:csv'; the second
 because it answers `:unknown', which matches no declared FORMAT at all.
 
-**The file dmlc opens is the file this function classified, because there is one
-resolution of PATH and both readers use it.** PATH is resolved to a `truename' exactly
-once, by `cl-gbdt/src/xgboost/file-input:%resolve-file-path', and that SAME resolved
+**Classification and dmlc loading use the same resolved pathname.** PATH is resolved
+once by `cl-gbdt/src/xgboost/file-input:%resolve-file-path', and that SAME resolved
 pathname -- never the caller's original PATH again -- is what `detect-file-format'
 classifies and what `file-uri' composes the URI from. Review round 3, Finding N4
 (Critical): before this, the two were called on the caller's PATH independently, and each
@@ -1624,25 +1628,17 @@ for elsewhere on the line -- see that function's own docstring for the rule.
 refuses `qid' outright. See that function's docstring for the asymmetry stated on its own
 side too.
 
-**XGBoost's text file input is deprecated.** Every text-path attempt, including a refused
-one, prints `WARNING: .../data.cc:963: Text file input has been deprecated since 3.1' to
-**stderr**, **once per process**, measured verbatim (record section 6). The binary path
-prints nothing at all.
+**XGBoost deprecated text input in 3.1.** On XGBoost 3.4.1 the native text loader
+prints a warning to standard error once per process. Lisp-side checks signal the
+corresponding condition before the native loader runs.
 
 Checked in this order, all before any foreign call: BACKEND's class, then whether it is
 open, then whether FORMAT is in the accepted set, then PATH resolved once by
-`%resolve-file-path' (NIL there is an immediate `:unreadable'), then `file-uri' composing
-the URI from that SAME resolved pathname (which still signals `unsupported-argument' for a
-`?'/`#'/`;' its namestring contains, or a smuggled `format' key or reserved character --
-belt-and-braces over a real file whose own name happens to hold one, since resolution
-alone cannot rule that out), then `detect-file-format' classifying that resolved pathname
-and the classification matching FORMAT exactly -- `:unreadable' included, no exception.
-A wild PATH (`a*.csv') or a `;'-holding one (`a.libsvm;b.csv') is refused at the
-resolution step now, `truename' itself signalling `file-error' for the first and no
-literal file existing under either raw string for the second in the ordinary case --
-`file-uri''s own wild-pathname and `;' guards stay in place regardless, both for a real
-file whose resolved name happens to hold one of those characters and because `file-uri'
-is a public Layer 1 function in its own right, tested and callable on its own terms.
+`%resolve-file-path', then `detect-file-format' classifying the resolved pathname.
+An unresolved path is `:unreadable'. The detected format must exactly match FORMAT.
+Once it matches, `file-uri' builds the URI from the same resolved pathname. It
+signals `unsupported-argument' for reserved characters in the namestring or for
+an invalid URI parameter, including a separate `format' key.
 
 Signals `wrong-backend-reference' when BACKEND is not an `xgboost-backend' -- the other
 backend's object, or not a backend at all -- before anything else is read from it and ahead
@@ -3464,7 +3460,9 @@ Build a training dataset for BACKEND from MATRIX.
 MATRIX is either a dense matrix -- anything `with-foreign-matrix' accepts -- or a
 `csr-matrix', the sparse compressed-sparse-row form `make-csr-matrix' builds. LABEL is the
 target vector, GROUP the group sizes for ranking, and FEATURE-NAMES a list of feature name
-strings. PARAMETERS is a plist passed through to the backend.
+strings. LightGBM accepts native dataset settings in the PARAMETERS plist.
+XGBoost signals `unsupported-argument' for non-NIL PARAMETERS and exposes supported
+creation options through dedicated keywords such as :MISSING.
 
 Omit WEIGHT or pass NIL or an empty vector to use the backend's default weights. For ordinary
 regression and classification, both LightGBM and XGBoost take one weight per row. With grouped
@@ -3513,19 +3511,12 @@ a policy: it says which number means missing and does not turn missing handling 
 nor make zero mean missing. A backend's own flags for those -- LightGBM's `use_missing' and
 `zero_as_missing' -- stay where they are, reachable through PARAMETERS.
 
-MISSING is a `real' or NIL, and anything else signals `unsupported-argument' naming
-`:missing'. NIL, the default, is the backend's own default sentinel and is exactly what
-every call got before this argument existed: a caller who passes nothing gets the same
-dataset, and the same trained numbers, as before.
-
-A non-NIL MISSING needs BACKEND's `:missing-value' capability, which `make-dataset'
-re-checks itself: a caller who never asked `backend-supports-p' gets
-`capability-unavailable' rather than an argument silently ignored, and no backend ever falls
-back to its own sentinel instead. XGBoost provides the capability -- the sentinel is a key
-in the config JSON its dataset-creation entry points read. LightGBM does not, and signals for
-ANY non-NIL value including a NaN it would in fact honour: its C API has no missing-value key
-at all, and a capability whose answer depended on which value was passed could not be stated
-by `backend-supports-p'.
+NIL uses the backend's default missing-value handling. For any non-NIL MISSING,
+`make-dataset' checks BACKEND's `:missing-value' capability before validating the type.
+LightGBM signals `capability-unavailable' for every non-NIL value, including a NaN.
+XGBoost supports real sentinels and signals `unsupported-argument' naming `:missing'
+for values of other types. Its dataset-creation entry points receive the sentinel
+in the config JSON.
 
 Measured, and worth knowing before choosing a sentinel: XGBoost compares MISSING against the
 data at SINGLE precision, whatever MATRIX's own element type. Two `double-float's that round
@@ -3576,12 +3567,11 @@ trees carrying the category sets they split on rather than re-deriving them from
 asked about. Naming the columns again at prediction time would be a second place for the same
 statement to be wrong.
 
-REFERENCE, when supplied, is an existing dataset from the same backend whose bin mapper
-the new dataset aligns to instead of computing its own. A validation dataset destined
-for `train''s :VALID-SETS must be built with the training dataset as its REFERENCE, or
-the backend will refuse to attach it: two independently-binned datasets are not
-comparable, and LightGBM, for example, rejects LGBM_BoosterAddValidData outright when
-the bin mappers differ.
+For LightGBM, a non-NIL REFERENCE is an existing dataset from the same backend
+whose bin mapper the new dataset shares. Training accepts validation datasets
+with compatible bins, including independently built datasets when their bins match.
+Use `make-validation-dataset' or pass the training dataset as REFERENCE to ensure
+alignment. XGBoost signals `unsupported-argument' for a non-NIL REFERENCE.
 
 Free the result with `free-dataset' or wrap it in `with-dataset'.
 ```
@@ -4101,28 +4091,23 @@ not a formality: MATRIX is the only thing `predict' takes, and a dataset is not 
 accepted forms, so building the rows into a dataset with `make-dataset' does not lead to a
 prediction at all.
 
-NUM-ITERATION limits
-how many trees are used: nil uses all of them, an integer uses that many, and `:best'
-resolves to BOOSTER's own `booster-best-iteration' -- the iteration an `:early-stopping'
-`train' run judged best -- before either of those. Signals `unsupported-argument' naming
-NUM-ITERATION when `:best' is given and `booster-best-iteration' is NIL: BOOSTER was
-never trained with `:early-stopping', or that run never determined a best iteration at
-all -- see `train''s docstring for when that happens even with `:early-stopping'
-supplied. NIL keeps meaning "every round" on every booster, including one with a best
-iteration to resolve `:best' against; `:best' is an additional accepted value, never a
-new default. It means the same thing for a `csr-matrix' as for a dense matrix on both
-backends.
+A positive NUM-ITERATION selects a prefix of boosting rounds. A round can contain
+several trees. NIL or zero uses all rounds. `:best' uses BOOSTER's recorded
+`booster-best-iteration' and includes that round. Without a recorded best round
+it signals `unsupported-argument'. These options apply to dense and CSR matrices.
 
-MISSING names the value in MATRIX that means *missing*, exactly as `make-dataset''s own
-MISSING names it in a training matrix: a `real' or NIL, `unsupported-argument' naming
-`:missing' for anything else, and NIL -- the default -- the backend's own sentinel, so a
-caller who passes nothing gets the predictions they always got. A non-NIL MISSING needs
-BOOSTER's backend's `:missing-value' capability, which `predict' re-checks ITSELF rather
-than inheriting any check `make-dataset' made: the two operations check it separately, and
-a backend could provide it for one and not the other. It says the same thing about a
-`csr-matrix' as about a dense matrix -- a STORED value equal to it is missing -- and says
-nothing about an entry a `csr-matrix' omits, which each library goes on reading its own way
-as described above.
+For XGBoost, a positive limit, including one resolved from `:best', requires
+`:model-configuration'. If the library lacks that capability, `predict' signals
+`capability-unavailable'. XGBoost honors the limit for `gbtree' and `dart'.
+A `gblinear' or unrecognized booster type signals `unsupported-argument'.
+
+MISSING is the sentinel in MATRIX, with NIL selecting the backend's default.
+For any non-NIL MISSING, `predict' checks BOOSTER's `:missing-value' capability
+before validating the type, independently of the check in `make-dataset'.
+LightGBM signals `capability-unavailable' for every non-NIL value. XGBoost
+supports real sentinels and signals `unsupported-argument' naming `:missing'
+for values of other types. The sentinel applies to stored values in dense and
+CSR matrices. Omitted CSR entries keep the backend-specific meaning described above.
 
 Nothing ties MISSING here to the MISSING the dataset BOOSTER was trained from was built
 with. XGBoost, the backend that provides the capability, does not record a dataset's
@@ -4138,14 +4123,10 @@ exactly what it has always been: the second value was added beside it and change
 dimensions nor its elements, for any KIND, dense or sparse.
 
 The SECOND is the SHAPE the backend states for that result -- a list of integers in
-`array-dimensions' order -- or NIL where the backend states none. A NIL here is not an error
-and nothing signals: the `:prediction-shape' capability (see `backend-supports-p') is what says
-whether a backend states one, and NO OPERATION REFUSES ON IT. The three capabilities this
-protocol's operations do refuse on -- `:sparse-input', `:missing-value' and
-`:categorical-features', each documented above on the operation that checks it -- gate an
-ARGUMENT, and refusing is how a caller learns the argument will not be honoured. There is no
-argument asking for a shape, so a backend that answers false returns NIL here and predicts
-exactly as it otherwise would.
+`array-dimensions' order -- or NIL where the backend states none. The
+`:prediction-shape' capability (see `backend-supports-p') indicates that the backend
+can supply shape metadata. Availability can also depend on KIND. A backend without
+the capability still predicts and returns NIL in the second value.
 
 A stated shape describes the same elements the first value holds, and may have MORE axes
 than the first value's two. Measured on XGBoost: `:normal' and `:raw' report exactly the first
@@ -4420,8 +4401,8 @@ MATRIX is a dense matrix -- predicted through `XGBoosterPredictFromDMatrix' -- o
 for anything else. Predictions start from iteration 0; nothing here exposes a start-iteration
 override.
 
-NUM-ITERATION is a positive integer, or NIL for every iteration -- which XGBoost spells as an
-`"iteration_end"' of 0, and `%resolve-num-iteration' is what writes it that way. :BEST is
+NUM-ITERATION is a positive integer for a limit, or NIL or zero for the full model.
+`%resolve-num-iteration' writes NIL as XGBoost's `"iteration_end"' of 0. :BEST is
 REFUSED, with `unsupported-argument' naming this backend and "predict's :num-iteration":
 only `train' writes a booster's `best-iteration', and a booster built by `create-booster' has
 none, so at this layer the keyword would name an empty slot. `%reject-best-num-iteration' is
@@ -4439,6 +4420,10 @@ its wording is XGBoost's to change. The refusal is invisible to Layer 2:
 `%resolve-best-num-iteration', which signals `unsupported-argument' when the booster has no
 best iteration to resolve it against -- and calls this with the integer that resolution
 produced, so the keyword itself never arrives from there.
+
+A positive iteration limit requires a tree booster (`gbtree' or `dart'). It signals
+`unsupported-argument' for `gblinear' or an unrecognized booster configuration, and
+`capability-unavailable' when the library cannot inspect the booster type.
 
 MISSING is the value in MATRIX that means *missing* -- a real, or NIL for this library's own
 default, the IEEE NaN -- and it reaches the library through a DIFFERENT config for each of
@@ -5023,11 +5008,9 @@ Free the booster with `free-booster' or wrap it in `with-booster'. `with-booster
 the primary value only, so a caller who wants the report has to use `multiple-value-bind'
 and free the booster itself.
 
-RECORD-HISTORY, T by default, decides whether the run is recorded at all. A caller who
-ignores the secondary value receives the same booster, and the same conditions, either
-way -- but not at the same price. With RECORD-HISTORY true, `train' reads the whole
-evaluation once per iteration, for every dataset the booster holds, and that read is not
-free: it measurably lengthens `train'. Measured over 500 rounds on 2000 rows x 20 columns
+RECORD-HISTORY, T by default, records the evaluation for every attached dataset once per
+iteration. It adds the cost of reading those metrics and can surface evaluation errors
+even when all updates would succeed. Measured over 500 rounds on 2000 rows x 20 columns
 with two metrics configured, recording roughly DOUBLED LightGBM's wall-clock `train' time,
 with and without a validation set, and added roughly 70-80% to XGBoost's with one
 validation set; XGBoost with none stayed inside the measurement noise, that backend
@@ -5051,8 +5034,8 @@ evaluation path errors while its update path does not now fails the whole run. P
 RECORD-HISTORY NIL to train such a configuration, which is the behaviour a caller had
 before `train' recorded anything.
 
-EARLY-STOPPING, NIL by default, ends the run once a watched metric stops improving. It is
-a plist and all four of its keys are required:
+EARLY-STOPPING defaults to NIL. To stop the run when a watched metric stops
+improving, supply a proper plist containing all four required keys.
 
   :METRIC     a string, the metric to watch, spelled the way this backend spells it in
               `evaluation' -- LightGBM's "binary_logloss", XGBoost's "logloss".
@@ -5065,10 +5048,10 @@ a plist and all four of its keys are required:
   :ROUNDS     a positive integer: how many consecutive iterations may fail to improve on
               the best value seen so far before the run stops.
 
-Anything else -- a key missing, a metric that is not a string, :ROUNDS zero -- signals
-`unsupported-argument' before the first iteration runs. So does a :METRIC this booster
-never reports, at the end of the first iteration, which is the first moment there is a
-real evaluation to check the name against.
+A malformed plist, a missing required key, or an invalid required value signals
+`unsupported-argument' before the first iteration runs. A :METRIC absent from
+the watched dataset's evaluation signals `unsupported-argument' when the first
+evaluation becomes available.
 
 :DIRECTION is required, and is not inferred, because neither library exposes it: nothing
 in either C API says whether a metric improves upward or downward, and deciding it from
@@ -5177,12 +5160,11 @@ functions agree; on XGBoost SCORES is itself a prediction pass over the dataset'
 so agreeing says that DMatrix and a fresh one built from the same rows answer alike. Neither
 backend's figure stands in for the other's and the two are not compared.
 
-Under a custom OBJECTIVE the two backends then part company, and it is the divergence
-OBJECTIVE's own paragraphs above already describe rather than a new one. On LightGBM
-`objective=none' leaves no transform to apply, so :NORMAL and :RAW become the same numbers and
-SCORES coincides with what OBJECTIVE was handed. On XGBoost nothing is rewritten, so a
-configured `binary:logistic' goes on transforming and the two stay apart: one run in which
-EVALUATION reads probabilities while OBJECTIVE reads the margin behind them.
+OBJECTIVE reads pre-update scores, and EVALUATION reads post-update scores.
+With a custom OBJECTIVE on LightGBM, `objective=none' makes :NORMAL and :RAW
+predictions agree for the same model state, so both callbacks receive raw scores.
+XGBoost retains the configured transform. With `binary:logistic', OBJECTIVE
+reads pre-update margins and EVALUATION reads post-update probabilities.
 
 A NIL VALUE means "not computable this iteration" -- a fold whose denominator was zero,
 a metric undefined before some minimum number of rows has a prediction. It is recorded in

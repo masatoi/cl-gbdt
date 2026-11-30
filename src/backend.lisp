@@ -164,7 +164,8 @@ to this function can detect it here."
     :categorical-features
     :prediction-shape
     :custom-objective
-    :custom-evaluation)
+    :custom-evaluation
+    :model-configuration)
   "Every capability name `backend-supports-p' will answer for.
 
 Policy section 7 named five as a MINIMUM -- it asks that at least those be answerable, not
@@ -203,7 +204,10 @@ true, and it is the ONE name here whose two true answers come out of DIFFERENT L
 LightGBM probes it, XGBoost declares it. See the paragraph on where a re-checked name's answer
 comes from, below, which that shape is the sole exception to.
 
-It is not the odd member of an otherwise uniform list. SIX of the ten names here are
+`:model-configuration' lets XGBoost inspect a booster's kind before honoring a positive
+prediction iteration limit. It is probed through XGBoosterSaveJsonConfig.
+
+The following capabilities are
 re-checked by the operation they gate, each signalling `capability-unavailable' for an argument
 it cannot honour: `:missing-value', `:categorical-features', `:custom-objective' and
 `:custom-evaluation', in both backends' `protocol.lisp' -- the last two
@@ -211,8 +215,9 @@ by `%check-custom-objective' and `%check-custom-evaluation', off `train''s :OBJE
 :EVALUATION -- plus `:sparse-input' and `:model-slicing', which are re-checked a layer down
 in `api.lisp': `%check-sparse-input', in both backends' copy of that file, gates
 `create-dataset' and `predict', the two operations that choose a sparse entry point, and
-`:model-slicing' gates `slice-model' in XGBoost's. Those six are the whole of
-it -- `:evaluation-history', `:early-stopping' and `:multidimensional-feature-score' are
+`:model-slicing' gates `slice-model' in XGBoost's. XGBoost checks
+`:model-configuration' when prediction requests a positive iteration limit.
+`:evaluation-history', `:early-stopping' and `:multidimensional-feature-score' are
 re-checked nowhere (the third has no backend answering it true at all, and
 `%check-feature-score-dim', which is where a multidimensional score is rejected, signals
 `unsupported-argument' off what the library reported at runtime rather than off the
@@ -221,14 +226,15 @@ capability).
 answer means the second value is always NIL while `predict' otherwise behaves exactly as it
 always did. That is not the silent fallback policy section 7 forbids -- section 7 protects a
 caller who asked for something and would otherwise have it quietly dropped, and here nothing was
-asked for -- and a re-check added for symmetry with those six would make `predict' signal
+asked for -- and re-checking it would make `predict' signal
 outright on a backend that simply has less to say.
 
 Where a re-checked name's answer COMES from varies and does not affect that split: a backend
 declares it in `*provided-capabilities*' when nothing is left to look up, and names its C
 functions in `*optional-symbols*' when a library that opens perfectly well can still lack
-them -- `:sparse-input', `:model-slicing' and `:custom-objective' are probed that way on every
-backend providing them, `:missing-value' and `:categorical-features' declared.
+them. Backends probe `:sparse-input', `:model-slicing', `:custom-objective' and
+`:model-configuration' where provided. They declare `:missing-value' and
+`:categorical-features' directly.
 
 `:custom-evaluation' is the one name that is BOTH, and that is a fact about the two LIBRARIES
 rather than a disagreement between the two backends about what the capability means. Each

@@ -13,7 +13,7 @@ The goal is not "presenting every feature of LightGBM and XGBoost as one homogen
 
 ## 2. Current state
 
-In the current `master`, the unified protocol's 12 generic functions are implemented for both LightGBM and XGBoost.
+At the start of the restructuring, both LightGBM and XGBoost implemented 12 unified generic functions.
 
 - Creating a dataset, and getting the number of rows and the number of features
 - Training, and updating by one iteration
@@ -22,7 +22,7 @@ In the current `master`, the unified protocol's 12 generic functions are impleme
 - Feature importance
 - Freeing a dataset / booster
 
-The generated CFFI binding covers the upstream C API broadly, while the C functions the current high-level backend implementation uses are a part of it. Also, the current `src/lightgbm/backend.lisp` and `src/xgboost/backend.lisp` carry the following responsibilities in the same layer.
+The generated CFFI binding covered the upstream C API broadly. The high-level backend implementations used a subset of it. At that point, `src/lightgbm/backend.lisp` and `src/xgboost/backend.lisp` carried the following responsibilities in the same layer.
 
 - Finding and initializing the shared library
 - Calling the raw C API
@@ -182,7 +182,12 @@ However, distinguish the following clearly.
 - backend parameter: one passed through to the backend transparently, with no guarantee of portability.
 - dataset construction option: one that controls the form of the C API call itself.
 
-Even a dataset option that is valid on the backend side, such as XGBoost's `missing`, `nthread` and `data_split_mode`, must not be rejected wholesale. Consider a scheme that accepts only recognisable keys and rejects an unknown key, or a key whose meaning differs, with `unsupported-argument`.
+Expose supported dataset creation options through the backend's public interface.
+LightGBM accepts native dataset settings in `make-dataset :parameters`.
+XGBoost uses dedicated keywords for supported options, including `:missing`, and
+signals `unsupported-argument` for a non-NIL dataset parameter plist.
+Adding a creation option such as XGBoost's `nthread` or `data_split_mode` requires a
+defined contract for the input paths where it will be supported.
 
 An implementation must not silently ignore an argument, nor depend on the C library silently discarding an unknown key.
 

@@ -87,11 +87,10 @@ The style rules in `common-lisp-expert.md` (Google CL Style Guide, 2-space inden
 implementations — **LightGBM** and **XGBoost** — exposing a single shared high-level API
 over both backends.
 
-**Status: functional.** Both backends implement
-the generic functions of the unified API -- `make-dataset`, `train`, `predict`, and
-the rest -- against the real shared libraries, exercised by 1069 functional assertions
-across 18 test files in `cl-gbdt/tests/functional` (layer 2) on top of 710 assertions
-across 23 test files that need no shared library at all (layer 1).
+**Status: functional.** `cl-gbdt/tests/functional` exercises both native
+backends through the unified API. The unit suite runs without shared libraries.
+The separate `cl-gbdt/tests/conformance` suite exercises the reusable conformance
+runner with an independent backend in a fresh image.
 
 **An optional executable-specification bundle sits beside the tests.** `specs/` holds cl-spec
 Function Specs and Properties about the pure helpers (`normalize-parameters`,
@@ -111,12 +110,12 @@ the `*print-case*` bug the bundle found in `normalize-parameters` (fixed) are in
 `register-backend`, and the `initialize-backend`/`shutdown-backend` pair that opens and
 closes the shared library), plus `src/<backend>/api.lisp` (the finished operations: each
 takes a backend or a handle, does the whole job, and hands back a handle or a result),
-published by `src/<backend>/all.lisp`. It does
-**not** carry the 13 unified-API methods and does not define the `cl-gbdt` package.
-`cl-gbdt/<backend>/unified` adds `src/<backend>/protocol.lisp` -- those 13 methods -- and core
-`cl-gbdt` with it, aggregated by `src/<backend>/unified.lisp`. Anything calling `cl-gbdt:train`
-loads `/unified`; loading only Layer 1 and calling a portable generic signals
-`backend-methods-not-loaded`, which names the system to load.
+published by `src/<backend>/all.lisp`.
+`cl-gbdt/<backend>/unified` adds the portable methods in
+`src/<backend>/protocol.lisp` and core `cl-gbdt`, aggregated by
+`src/<backend>/unified.lisp`. Anything calling `cl-gbdt:train` loads `/unified`.
+With core and Layer 1 loaded, calling a portable generic before loading
+`/unified` signals `backend-methods-not-loaded`, which names the system to load.
 `tools/ci/check-layer-separation.lisp` fails the build if a Layer 1 file's dependency closure
 ever reaches `cl-gbdt/src/protocol`, the training files, or the bare `cl-gbdt`.
 **A Layer 1 caller trains, predicts, persists, reports and reads a dataset straight from a
@@ -229,18 +228,19 @@ an explicit `open-backend` call, from whichever backend system you load on top o
 core. See `README.markdown`'s Quick start section for a worked example, and its Systems section for
 the system table.
 
-The system is `:class :package-inferred-system`: one file, one package, and ASDF derives
-each file's dependencies from its own `uiop:define-package` clauses rather than from a
-hand-written `:components` tree. `cl-gbdt.asd` has real dependencies now (`cffi`,
-`alexandria`, `rove`, `com.inuoe.jzon` among them) — do not add a `:components` clause
-expecting to find one to edit; there isn't one.
+Most systems use `:class :package-inferred-system`. ASDF derives dependencies
+from each source file's `uiop:define-package` clauses. The reusable
+`cl-gbdt/conformance` system declares `conformance/suite.lisp` explicitly with
+`:components` in `cl-gbdt.asd`. The leaf-system check discovers package-inferred
+sources under `src/`, `tests/` and `specs/`. The source-reachability check
+scans those roots plus `conformance/`.
 
 ### Package-inferred-system rules this project relies on
 
 These are non-obvious enough, and costly enough to get wrong silently, that they are
 worth stating explicitly rather than leaving them to be rediscovered:
 
-- **A file's package name must equal its path from the repository root**,
+- **A package-inferred file's package name must equal its path from the repository root**,
   `/`-separated, lower case, extension dropped — `src/lightgbm/c-api.lisp` must declare
   `#:cl-gbdt/src/lightgbm/c-api`. Nothing enforces this at compile time by itself;
   `tools/ci/check-leaf-systems.lisp` is the check that does (see below).
@@ -369,8 +369,7 @@ current one once:
 ros install asdf
 ```
 
-Both CI workflows do this. The requirement arrived with the package-inferred-system
-conversion -- before it, that clause was never parsed for dependency inference.
+The test and lint workflows both install it before loading project systems.
 
 ## Testing & Linting
 
@@ -379,9 +378,10 @@ from a second into forty.
 
 ### The development loop — the MCP `run-tests` tool
 
-The system names are `cl-gbdt/tests` (layer 1, no shared library) and
-`cl-gbdt/tests/functional` (layer 2, calls the real libraries; needs
-`./tools/fetch-libs.sh` first). While iterating, run **one test**:
+Use `cl-gbdt/tests` for unit tests and `cl-gbdt/tests/functional` for tests that
+call the shared libraries supplied by `./tools/fetch-libs.sh`. Run
+`cl-gbdt/tests/conformance` in a fresh worker that has loaded neither built-in
+adapter. While iterating, run **one test**.
 
 ```text
 run-tests  system: "cl-gbdt/tests"
@@ -415,43 +415,63 @@ is why the assertion count is one less than a naive `grep -c`.
 
 ### The gates — Bash, and they stay Bash
 
-`asdf:test-system` exits 0 even when tests fail, and `run-tests` counts something else
-again. These are what CI runs and where a plan's numbers come from:
+`tools/ci/run-tests.lisp` calls `rove:run` directly and exits nonzero on failure.
+The unit, functional and specification ASDF test operations return Rove's result
+without signalling on failure, so `asdf:test-system` can return normally after
+a failed test. The independent conformance test operation signals on failure.
+
+Run these workflow commands in separate processes. The runner requires unit,
+conformance and specification runs to open no foreign libraries, and the
+functional run to open both backends.
+
+#### Test workflow
 
 ```bash
 CL_GBDT_TEST_SYSTEM=cl-gbdt/tests ros run -- --non-interactive \
-  --load tools/ci/run-tests.lisp                        # layer 1
-CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/functional ros run -- --non-interactive \
-  --load tools/ci/run-tests.lisp                        # layer 2
+  --load tools/ci/run-tests.lisp
+CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/conformance ros run -- --non-interactive \
+  --load tools/ci/run-tests.lisp
+./tools/fetch-cl-spec.sh
 CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/specs ros run -- --non-interactive \
-  --load tools/ci/run-tests.lisp                        # specs; ./tools/fetch-cl-spec.sh
-ros run -- --non-interactive --load tools/ci/lint.lisp   # mallet + column-width check
+  --load tools/ci/run-tests.lisp
+# On macOS, install the OpenMP runtime with brew install libomp.
+./tools/fetch-libs.sh
+CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/functional ros run -- --non-interactive \
+  --load tools/ci/run-tests.lisp
+ros run -- --non-interactive --load tools/ci/run-example-tests.lisp
+```
+
+`run-example-tests.lisp` runs every `examples/tests*.lisp` entry in a child SBCL
+with ASDF 3.3.7 or newer. The runner uses `CL_GBDT_ASDF_BOOTSTRAP` when set, or
+the newest suitable `asdf.lisp` in Roswell's installation directory.
+[Example test setup](examples/README.md#setup)
+
+#### Lint workflow
+
+Make the pinned `mallet` and `trivial-glob` revisions available to ASDF.
+The workflow finishes with a forced compile of the declared systems and
+checks for compiler warnings and errors. [Lint workflow](.github/workflows/lint.yml)
+
+```bash
+./tools/fetch-cl-spec.sh
+ros run -- --non-interactive --load tools/ci/lint.lisp
 ros run -- --non-interactive --load tools/ci/check-leaf-systems.lisp
 ros run -- --non-interactive --load tools/ci/check-source-reachability.lisp
 ros run -- --non-interactive --load tools/ci/check-layer-separation.lisp
-ros run -- --non-interactive --load tools/ci/check-float-traps.lisp
 ros run -- --non-interactive --load tools/ci/check-layer-1-guards.lisp
+ros run -- --non-interactive --load tools/ci/check-float-traps.lisp
 ros run -- --non-interactive --load tools/ci/check-abi-blacklist.lisp
 ros run -- --non-interactive --load tools/ci/check-binding-coverage.lisp
 ros run -- --non-interactive --load tools/ci/check-api-reference.lisp
 ros run -- --non-interactive --load tools/ci/check-functional-coverage.lisp
 ros run -- --non-interactive --load tools/ci/check-doc-links.lisp
 ros run -- --non-interactive --load tools/ci/check-support-matrix.lisp
-ros run -- --non-interactive --load tools/ci/run-example-tests.lisp   # after fetch-libs.sh
 ```
 
-Thirteen of those have no MCP equivalent at all — leaf systems, source reachability, float
-traps, layer-1 guards, layer separation, ABI blacklist, binding coverage, API reference,
-functional coverage, doc links, support matrix, lint, example suites.
-`run-example-tests.lisp` runs every `examples/tests*.lisp`, each in a child SBCL that needs
-ASDF 3.3.7: it uses `CL_GBDT_ASDF_BOOTSTRAP`, else the newest `asdf.lisp` that
-`ros install asdf` left under `~/.roswell/lisp/asdf/`. Run the whole block before
-committing, and at the end of any task whose plan states numbers. **Add a line here
-whenever `tools/ci/` gains a script**: `check-layer-1-guards.lisp` arrived in PR #28 and
-was missing from this list until 2026-08-12.
+Run both blocks before committing and at the end of tasks that use CI test
+counts. Keep the command lists current when `tools/ci/` gains a script.
 
-`sbcl` is not on `PATH` in this environment; every command above goes through
-`ros run -- --non-interactive ...`, not a bare `sbcl` invocation.
+Use `ros run` to invoke SBCL in this environment.
 
 Before committing:
 
@@ -482,9 +502,11 @@ src/          Core implementation and the binding emitter (src/regen/), one pack
               per file; src/*/c-api.lisp are generated -- never hand-edit them
 src/docgen/   The API-reference emitter (introspect.lisp, render.lisp, emit.lisp,
               all.lisp), development-only, published as cl-gbdt/docgen
-tests/        Rove test suites, layer 1 (no shared library) plus tests/functional/,
-              layer 2 (calls the real shared libraries), and tests/specs/, which runs
-              the specs/ bundle at a fixed seed
+conformance/  The reusable backend conformance runner (cl-gbdt/conformance)
+tests/        Rove unit tests, tests/functional/ for real shared libraries,
+              tests/conformance/ for the library-free adapter, and tests/specs/
+              for the specs/ bundle at a fixed seed
+examples/     Runnable open-data scripts and their child-process test suites
 specs/        The optional cl-spec bundle: Function Specs and Properties, one package
               per file (cl-gbdt/specs); development-only, needs cl-spec
 tools/ci/     The scripts CI actually runs: run-tests.lisp, lint.lisp,

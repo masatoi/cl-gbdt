@@ -369,6 +369,36 @@ log-loss metric on the validation set at index 1 -- or NIL when REPORT has no su
                                       :record-history NIL")))))
             (cl-gbdt:close-backend backend)))))))
 
+(deftest malformed-early-stopping-property-lists-signal-unsupported-argument
+  (dolist (fixture *fixtures*)
+    (let ((name (getf fixture :backend)))
+      (with-backend-library (name)
+        (cl-gbdt:with-backend (backend (cl-gbdt:open-backend name))
+          (multiple-value-bind (matrix labels) (make-separable-dataset)
+            (cl-gbdt:with-dataset (data (make-fixture-dataset fixture backend matrix labels))
+              (let* ((valid (watch-spec fixture :dataset 0))
+                     (circular (copy-list valid)))
+                (setf (cdr (last circular)) circular)
+                (dolist (example (list (list "a non-list" :not-a-list)
+                                       (list "a missing value" '(:metric))
+                                       (list "a dotted tail" '(:dataset . 0))
+                                       (list "a trailing key" (append valid '(:extension)))
+                                       (list "a circular list" circular)))
+                  (destructuring-bind (description spec) example
+                    (ok (equal (list name "train's :early-stopping")
+                               (handler-case
+                                   (cl-gbdt:with-booster
+                                       (booster (cl-gbdt:train
+                                                 backend data :num-rounds 0 :early-stopping spec
+                                                 :parameters (getf fixture :booster-parameters)))
+                                     (declare (ignore booster))
+                                     :accepted)
+                                 (cl-gbdt:unsupported-argument (condition)
+                                   (list (cl-gbdt:unsupported-argument-backend condition)
+                                         (cl-gbdt:unsupported-argument-argument condition)))
+                                 (error (condition) (type-of condition))))
+                        (format nil "~A rejects ~A as :early-stopping" name description))))))))))))
+
 ;;; Phase 3a deliberately lets two :VALID-SETS entries share one name -- their index tells
 ;;; them apart in the report -- but a watcher has to pick exactly one series, and silently
 ;;; taking the first match would make the choice invisible. So the ambiguous name is
@@ -546,7 +576,8 @@ log-loss metric on the validation set at index 1 -- or NIL when REPORT has no su
                    (train-set (make-fixture-dataset fixture backend matrix label-vector))
                  (multiple-value-bind (booster report)
                      (cl-gbdt:train backend train-set :num-rounds 0
-                                    :early-stopping (watch-spec fixture :dataset 0)
+                                    :early-stopping
+                                    (list* :extension t (watch-spec fixture :dataset 0))
                                     :parameters (getf fixture :booster-parameters))
                    (unwind-protect
                         (progn

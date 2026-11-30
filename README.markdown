@@ -281,7 +281,7 @@ which links each row on to the guide that measures it.
 
 | | LightGBM | XGBoost |
 |---|---|---|
-| `make-dataset`'s `:reference` | Aligns the new dataset's bin mapper to an existing one's, and is required for a `train` `:valid-sets` entry | `unsupported-argument` -- no bin-mapper concept |
+| `make-dataset`'s `:reference` | Ensures the new dataset shares the training bin mapper. Validation accepts independently built datasets whose bins already match | Non-NIL signals `unsupported-argument` |
 | `make-dataset`'s `:parameters` | Configures the dataset's own binning (`max_bin` and friends) | `unsupported-argument` -- the creation config recognizes none of those keys and silently ignores what it does not know |
 | `:missing`, the missing-value sentinel | `capability-unavailable` for any non-`NIL` value -- the C API has no such key | Supported; the sentinel is a key the creation and prediction configs already read |
 | `predict`'s `:kind` on a `csr-matrix` | All four kinds | `:normal` and `:raw` only -- its CSR entry point is the *inplace* one, which refuses `:contrib` and `:leaf-index` |

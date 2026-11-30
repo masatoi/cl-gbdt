@@ -40,6 +40,7 @@
                 #:xg-booster-save-model
                 #:xg-booster-load-model
                 #:xg-booster-save-model-to-buffer
+                #:xg-booster-save-json-config
                 #:xg-booster-feature-score)
   (:import-from #:cl-gbdt/src/xgboost/array-interface
                 #:array-interface-json)
@@ -106,6 +107,7 @@
            #:%free-booster
            #:%free-booster-unchecked
            #:%predict-type
+           #:%read-booster-type
            #:%resolve-num-iteration
            #:%predict-config-json
            #:%total-element-count
@@ -333,6 +335,7 @@ the library loads.")
 
 (defparameter *optional-symbols*
   '((:model-slicing "XGBoosterSlice")
+    (:model-configuration "XGBoosterSaveJsonConfig")
     (:sparse-input "XGDMatrixCreateFromCSR" "XGBoosterPredictFromCSR")
     (:custom-objective "XGBoosterTrainOneIter"))
   "Capability name to the C function names that capability needs.
@@ -344,6 +347,9 @@ cannot slice, not a broken installation.
 
 `XGBoosterSlice' is bound in c-api.lisp and called only from `slice-model', which checks the
 capability before reaching it.
+
+`:model-configuration' lets `predict' inspect the native booster type before applying
+an iteration limit. Full-model prediction does not require it.
 
 `:sparse-input' names both the ingestion entry point and the prediction one, even though
 `make-dataset' reaches only the first. The capability is one answer about whether this
@@ -1005,6 +1011,21 @@ something else."
 `XGBoosterPredictFromDMatrix''s own documentation -- which is what NIL means in the
 protocol."
   (or num-iteration 0))
+
+(defun %read-booster-type (pointer)
+  "Read the booster name from XGBoost's compact learner configuration."
+  (cffi:with-foreign-objects ((length :uint64) (output :pointer))
+    (check-xgb (xg-booster-save-json-config pointer length output) "XGBoosterSaveJsonConfig")
+    (let* ((config (cffi:foreign-string-to-lisp (cffi:mem-ref output :pointer)
+                                               :count (cffi:mem-ref length :uint64)))
+           ;; XGBoost 2.0 and 3.4 emit the sorted string fields of LearnerTrainParam.
+           (prefix "\"learner_train_param\":{\"booster\":\"")
+           (position (search prefix config)))
+      (when position
+        (let* ((start (+ position (length prefix)))
+               (end (position #\" config :start start)))
+          (when end
+            (subseq config start end)))))))
 
 (defun %predict-config-json (predict-type iteration-end
                              &key (training nil) (missing nil missing-supplied-p))

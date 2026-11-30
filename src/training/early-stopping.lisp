@@ -21,6 +21,7 @@
 
 (uiop:define-package #:cl-gbdt/src/training/early-stopping
   (:use #:cl)
+  (:import-from #:alexandria #:proper-list-p)
   (:import-from #:cl-gbdt/src/conditions
                 #:unsupported-argument)
   (:export #:make-early-stopping-watcher
@@ -189,12 +190,10 @@ BACKEND-NAME is the keyword the caller's own `train' method runs under -- `:ligh
 `:xgboost' -- and is used only to name which backend an `unsupported-argument' condition
 reports; nothing here compares it or otherwise interprets it.
 
-SPEC is a plist and all four of :metric, :dataset, :direction and :rounds are required;
-any one absent or malformed signals `unsupported-argument' -- see `%require-metric',
-`%require-direction', `%require-rounds' and `%resolve-dataset' for what each accepts and
-why. There is no optional fifth key and no default for any of the four: a caller who
-wants early stopping states exactly what to watch, in which direction, and for how long,
-rather than inheriting a guess.
+SPEC must be a proper list of key/value pairs. All four of :metric, :dataset, :direction
+and :rounds are required. An invalid list or a missing or malformed required value signals
+`unsupported-argument'. See `%require-metric', `%require-direction', `%require-rounds' and
+`%resolve-dataset' for what each key accepts. Additional key/value pairs are ignored.
 
 :dataset selects which series to watch, either by name (a string, resolved against
 DATASET-NAMES) or by position (a non-negative integer, checked against DATASET-NAMES'
@@ -205,6 +204,9 @@ position N+1 is the Nth `:valid-sets' entry.
 :metric naming a series the booster never actually reports is not caught here -- SPEC
 alone cannot say what a booster will report before it runs a single iteration -- but by
 `observe-iteration', the first time it looks for that series and does not find it."
+  (unless (and (proper-list-p spec) (evenp (length spec)))
+    (%signal-unsupported backend-name "train's :early-stopping"
+                         "expected a proper property list with a value for every key"))
   (let ((metric (%require-metric backend-name spec))
         (direction (%require-direction backend-name spec))
         (rounds (%require-rounds backend-name spec))

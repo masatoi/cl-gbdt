@@ -462,7 +462,9 @@
                                            validation-function
                                            (metric "rmse") (num-rounds 4) (model-type "json")
                                            (stream *standard-output*))
-  "Test the portable operations of an open BACKEND and return (values passed-p cases).
+  "Test thirteen portable dataset and booster operations on an open BACKEND.
+Return (values passed-p cases). Test `task-parameters' and
+`make-validation-dataset' separately when the adapter implements them.
 
 CASES is a list of (name status &optional detail) entries in execution order. A name is
 a keyword or a list of keywords, and the status is :PASS, :FAIL, or :SKIP. STREAM receives
