@@ -6,7 +6,7 @@ How `make-dataset` and `predict` handle weights, sparse input, missing values, c
 
 For regression and classification without groups, pass one `:weight` value per
 matrix row to `cl-gbdt:make-dataset` on either backend. Omit `:weight` or pass
-`nil` to use the backend's default weights.
+`nil` or an empty vector to use the backend's default weights.
 
 For ranking, `:group` gives the sizes of consecutive queries. LightGBM uses
 one weight per row. XGBoost uses one weight per query, in the same order as
@@ -24,9 +24,10 @@ relevance label per row.
 ```
 
 Free each dataset with `cl-gbdt:free-dataset` or wrap its construction in
-`cl-gbdt:with-dataset`. LightGBM rejects the wrong length in `make-dataset`.
-XGBoost can build the dataset successfully and signal a `foreign-call-error`
-when `cl-gbdt:train` starts updating a ranking model.
+`cl-gbdt:with-dataset`. If a nonempty weight vector has the wrong length,
+LightGBM rejects it in `make-dataset`. XGBoost can build the dataset
+successfully and signal a `foreign-call-error` when `cl-gbdt:train` starts
+updating a ranking model.
 
 See the [LightGBM dataset reference](https://lightgbm.readthedocs.io/en/stable/pythonapi/lightgbm.Dataset.html)
 and the [XGBoost DMatrix reference](https://xgboost.readthedocs.io/en/stable/python/python_api.html#xgboost.DMatrix).

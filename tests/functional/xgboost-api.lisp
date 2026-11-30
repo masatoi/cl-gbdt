@@ -312,11 +312,13 @@ two groups.")
                (cl-gbdt:train backend dataset :num-rounds 2
                               :parameters '(:objective "rank:pairwise" :max-depth 1
                                             :min-child-weight 0 :nthread 1 :verbosity 0))))
-        (testing "one weight per query trains and predicts"
-          (cl-gbdt:with-dataset (dataset (dataset-with-weights #(1.0 2.0)))
-            (cl-gbdt:with-booster (booster (train-ranker dataset))
-              (ok (equal '(8 1)
-                         (array-dimensions (cl-gbdt:predict booster *ranking-matrix*)))))))
+        (testing "per-query weights and default weights train and predict"
+          (dolist (weights '(#(1.0 2.0) nil #()))
+            (cl-gbdt:with-dataset (dataset (dataset-with-weights weights))
+              (cl-gbdt:with-booster (booster (train-ranker dataset))
+                (ok (equal '(8 1)
+                           (array-dimensions (cl-gbdt:predict booster *ranking-matrix*)))
+                    (format nil "weights: ~S" weights))))))
         (testing "one weight per row is rejected after the ranking objective is set"
           (cl-gbdt:with-dataset
               (dataset (dataset-with-weights #(1.0 1.0 1.0 1.0 2.0 2.0 2.0 2.0)))
