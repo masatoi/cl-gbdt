@@ -532,10 +532,12 @@ several trees. NIL or zero uses all rounds. `:best' uses BOOSTER's recorded
 `booster-best-iteration' and includes that round. Without a recorded best round
 it signals `unsupported-argument'. These options apply to dense and CSR matrices.
 
-For XGBoost, a positive limit, including one resolved from `:best', requires
-`:model-configuration'. If the library lacks that capability, `predict' signals
-`capability-unavailable'. XGBoost honors the limit for `gbtree' and `dart'.
-A `gblinear' or unrecognized booster type signals `unsupported-argument'.
+XGBoost validates NUM-ITERATION against its native layer index range. In addition to
+NIL and `:best', it accepts integers from 0 through 2147483647. Any other value
+signals `unsupported-argument'. A positive limit, including one resolved from
+`:best', requires `:model-configuration'. If the library lacks that capability,
+`predict' signals `capability-unavailable'. XGBoost honors the limit for `gbtree' and
+`dart'. A `gblinear' or unrecognized booster type signals `unsupported-argument'.
 
 MISSING is the sentinel in MATRIX, with NIL selecting the backend's default.
 For any non-NIL MISSING, `predict' checks BOOSTER's `:missing-value' capability

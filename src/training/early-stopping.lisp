@@ -207,12 +207,14 @@ alone cannot say what a booster will report before it runs a single iteration --
   (unless (and (proper-list-p spec) (evenp (length spec)))
     (%signal-unsupported backend-name "train's :early-stopping"
                          "expected a proper property list with a value for every key"))
-  (let ((metric (%require-metric backend-name spec))
-        (direction (%require-direction backend-name spec))
-        (rounds (%require-rounds backend-name spec))
-        (index (%resolve-dataset backend-name spec dataset-names)))
-    (%make-early-stopping-watcher :index index :metric metric :direction direction
-                                   :rounds rounds :backend-name backend-name)))
+  ;; A well-formed outer plist can contain a circular value in an invalid field.
+  (let ((*print-circle* t))
+    (let ((metric (%require-metric backend-name spec))
+          (direction (%require-direction backend-name spec))
+          (rounds (%require-rounds backend-name spec))
+          (index (%resolve-dataset backend-name spec dataset-names)))
+      (%make-early-stopping-watcher :index index :metric metric :direction direction
+                                     :rounds rounds :backend-name backend-name))))
 
 (defun train-early-stopping-watcher (backend-name early-stopping record-history dataset-names)
   "Return the watcher EARLY-STOPPING asks for, or NIL when EARLY-STOPPING is NIL and the

@@ -213,8 +213,10 @@ the saved rounds when you call `predict` with its default `:num-iteration nil`.
 The original booster still contains every round.
 
 For `predict`, a positive integer selects a prefix of boosting rounds. A round can
-contain several trees. Use `nil` or zero for all rounds. XGBoost checks the model type
-before applying a positive limit, including one selected by `:best`. Tree boosters
+contain several trees. Use `nil` or zero for all rounds. XGBoost accepts integer
+limits from 0 through 2,147,483,647 and signals `unsupported-argument` for other
+values besides `nil` and `:best`. It checks the model type before applying a
+positive limit, including one selected by `:best`. Tree boosters
 `gbtree` and `dart` support limits. `gblinear` and unrecognized booster types signal
 `unsupported-argument`. If the loaded library lacks `:model-configuration`, a positive
 limit signals `capability-unavailable`.

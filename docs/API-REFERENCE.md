@@ -4096,10 +4096,12 @@ several trees. NIL or zero uses all rounds. `:best' uses BOOSTER's recorded
 `booster-best-iteration' and includes that round. Without a recorded best round
 it signals `unsupported-argument'. These options apply to dense and CSR matrices.
 
-For XGBoost, a positive limit, including one resolved from `:best', requires
-`:model-configuration'. If the library lacks that capability, `predict' signals
-`capability-unavailable'. XGBoost honors the limit for `gbtree' and `dart'.
-A `gblinear' or unrecognized booster type signals `unsupported-argument'.
+XGBoost validates NUM-ITERATION against its native layer index range. In addition to
+NIL and `:best', it accepts integers from 0 through 2147483647. Any other value
+signals `unsupported-argument'. A positive limit, including one resolved from
+`:best', requires `:model-configuration'. If the library lacks that capability,
+`predict' signals `capability-unavailable'. XGBoost honors the limit for `gbtree' and
+`dart'. A `gblinear' or unrecognized booster type signals `unsupported-argument'.
 
 MISSING is the sentinel in MATRIX, with NIL selecting the backend's default.
 For any non-NIL MISSING, `predict' checks BOOSTER's `:missing-value' capability
@@ -4401,29 +4403,15 @@ MATRIX is a dense matrix -- predicted through `XGBoosterPredictFromDMatrix' -- o
 for anything else. Predictions start from iteration 0; nothing here exposes a start-iteration
 override.
 
-NUM-ITERATION is a positive integer for a limit, or NIL or zero for the full model.
-`%resolve-num-iteration' writes NIL as XGBoost's `"iteration_end"' of 0. :BEST is
-REFUSED, with `unsupported-argument' naming this backend and "predict's :num-iteration":
-only `train' writes a booster's `best-iteration', and a booster built by `create-booster' has
-none, so at this layer the keyword would name an empty slot. `%reject-best-num-iteration' is
-what refuses it, and its own docstring says why the refusal has to be explicit --
-`%resolve-num-iteration' is `(or num-iteration 0)', so the keyword passes straight through it
-as uninterpreted data. MEASURED at this layer with the refusal removed, on both entry points:
-:BEST reaches `%predict-config-json''s `~D' directive and renders into the config JSON as the
-bare token `BEST' -- `{...,"iteration_end":BEST,"strict_shape":true}' -- so the call comes
-back as a `foreign-call-error' quoting XGBoost's own JSON parser ("Unknown construct, around
-character position: 63"). That is a `cl-gbdt' condition, unlike the raw CFFI `type-error'
-`%reject-best-num-iteration''s docstring records for LightGBM's integer-typed call, but it
-names a parse failure at a character offset rather than the argument the caller got wrong, and
-its wording is XGBoost's to change. The refusal is invisible to Layer 2:
-`cl-gbdt/src/xgboost/protocol''s `predict' method resolves :BEST first -- by
-`%resolve-best-num-iteration', which signals `unsupported-argument' when the booster has no
-best iteration to resolve it against -- and calls this with the integer that resolution
-produced, so the keyword itself never arrives from there.
+NUM-ITERATION accepts NIL or an integer from 0 through 2147483647, the native layer
+index range. NIL or zero uses all rounds. A positive value selects a prefix of
+boosting rounds. This Layer 1 function rejects :BEST. The unified `predict' method
+resolves it to the recorded best iteration before calling this function.
 
-A positive iteration limit requires a tree booster (`gbtree' or `dart'). It signals
-`unsupported-argument' for `gblinear' or an unrecognized booster configuration, and
-`capability-unavailable' when the library cannot inspect the booster type.
+A positive iteration limit requires a tree booster (`gbtree' or `dart'). Invalid limits,
+`gblinear' and unrecognized booster configurations signal `unsupported-argument'.
+A positive limit signals `capability-unavailable' if the library cannot inspect the
+booster type.
 
 MISSING is the value in MATRIX that means *missing* -- a real, or NIL for this library's own
 default, the IEEE NaN -- and it reaches the library through a DIFFERENT config for each of

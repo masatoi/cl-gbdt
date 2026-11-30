@@ -58,6 +58,19 @@
                                       :direction :lower-is-better :rounds 0))))
         ":rounds 0 was accepted")))
 
+#+sbcl
+(deftest watcher-signals-on-a-circular-metric-value
+  (let ((circular (list :invalid-metric))
+        (*print-circle* nil))
+    (setf (cdr circular) circular)
+    (ok (handler-case
+            (sb-ext:with-timeout 1
+              (%signals-unsupported-p
+               (lambda ()
+                 (%watcher :spec (list :metric circular :dataset 0
+                                       :direction :lower-is-better :rounds 2)))))
+          (sb-ext:timeout () nil)))))
+
 (deftest watcher-resolves-a-dataset-by-name-and-by-index
   (testing "a name selects the series with that index"
     (let ((watcher (%watcher)))
