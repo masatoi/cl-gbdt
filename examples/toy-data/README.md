@@ -15,8 +15,11 @@ After the [common setup](../README.md#setup), run:
 The downloader gets the original numeric files from scikit-learn's `1.8.0` source
 tree. The Diabetes feature file contains unscaled values. Preparation uses a fixed
 xorshift32 shuffle, with class-stratified approximately 60:20:20 splits for
-classification. Validation loss selects the iteration; the held-out test set is
-scored at that iteration. The breast-cancer labels are reversed so malignant is 1.
+classification. The analysis uses `task-parameters`, `make-validation-dataset`
+and `save-model :num-iteration :best` on both backends. Validation loss selects
+the iteration, and the held-out test set is scored from the reloaded model.
+The analysis removes the temporary model file afterward. The breast-cancer
+labels are reversed so malignant is 1. [Portable task settings](../../docs/user-guide/training.md#portable-task-settings)
 
 Preparation and analysis take an exclusive, nonblocking lock in
 `output/.example.lock`; wait for the other run to finish if the directory is
@@ -29,9 +32,9 @@ directory under `data/.toy-preparation-*` so it can be recovered manually.
 
 | Test metric | Train / valid / test | LightGBM | XGBoost | Baseline |
 |---|---:|---:|---:|---:|
-| Iris accuracy | 90 / 30 / 30 | 0.9333 | 0.9333 | 0.3333 |
+| Iris accuracy | 90 / 30 / 30 | 0.9667 | 0.9333 | 0.3333 |
 | Breast cancer accuracy | 341 / 113 / 115 | 0.9826 | 0.9913 | 0.6261 |
-| Diabetes RMSE | 265 / 88 / 89 | 59.064 | 57.469 | 74.791 |
+| Diabetes RMSE | 265 / 88 / 89 | 57.521 | 57.469 | 74.791 |
 
 The classification baseline predicts the majority training class; the regression
 baseline predicts the training mean. The models identified 42/43 and 43/43 malignant

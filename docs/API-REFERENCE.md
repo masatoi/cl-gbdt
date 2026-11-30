@@ -17,7 +17,7 @@ hold Lisp conventions Markdown would render as something else.
 
 ## Packages
 
-### `cl-gbdt` -- 147 symbols
+### `cl-gbdt` -- 149 symbols
 
 - [`*known-capabilities*`](#cl-gbdt-known-capabilities)
 - [`*lightgbm-version-range*`](#cl-gbdt-lightgbm-version-range)
@@ -96,6 +96,7 @@ hold Lisp conventions Markdown would render as something else.
 - [`make-handle`](#cl-gbdt-make-handle)
 - [`make-training-report`](#cl-gbdt-make-training-report)
 - [`make-training-series`](#cl-gbdt-make-training-series)
+- [`make-validation-dataset`](#cl-gbdt-make-validation-dataset)
 - [`make-version-range`](#cl-gbdt-make-version-range)
 - [`missing-foreign-symbols`](#cl-gbdt-missing-foreign-symbols)
 - [`missing-foreign-symbols-names`](#cl-gbdt-missing-foreign-symbols-names)
@@ -114,6 +115,7 @@ hold Lisp conventions Markdown would render as something else.
 - [`resolve-and-load-library`](#cl-gbdt-resolve-and-load-library)
 - [`save-model`](#cl-gbdt-save-model)
 - [`shutdown-backend`](#cl-gbdt-shutdown-backend)
+- [`task-parameters`](#cl-gbdt-task-parameters)
 - [`train`](#cl-gbdt-train)
 - [`training-report`](#cl-gbdt-training-report)
 - [`training-report-best-iteration`](#cl-gbdt-training-report-best-iteration)
@@ -3806,6 +3808,35 @@ VALUES is one element per completed iteration; see the slot's own documentation 
 element is legal.
 ```
 
+<a id="cl-gbdt-make-validation-dataset"></a>
+
+## `cl-gbdt:make-validation-dataset`
+
+- **Kind** generic function
+- **Signature** `(make-validation-dataset training-dataset matrix &key label weight group feature-names parameters missing categorical-features)`
+- **Exported from** `cl-gbdt`
+
+```text
+Build a validation dataset from MATRIX for a live TRAINING-DATASET.
+Use the training dataset's backend. On LightGBM, align its bins with TRAINING-DATASET.
+On XGBoost, construct a separate DMatrix on the same backend.
+
+The keyword arguments have the same meaning and backend restrictions as in
+`make-dataset'. Supply validation labels and, for ranking, its own query group sizes.
+Free the returned dataset with `free-dataset' or use `with-dataset'.
+```
+
+### Methods
+
+#### `(make-validation-dataset (training-dataset dataset) (matrix t) &key label weight group feature-names parameters missing categorical-features)`
+
+
+#### `(make-validation-dataset (training-dataset lightgbm-dataset) (matrix t) &key label weight group feature-names parameters missing categorical-features)`
+
+
+#### `(make-validation-dataset (training-dataset xgboost-dataset) (matrix t) &key label weight group feature-names parameters missing categorical-features)`
+
+
 <a id="cl-gbdt-make-version-range"></a>
 
 ## `cl-gbdt:make-version-range`
@@ -3901,10 +3932,9 @@ Reader of `cl-gbdt:missing-training-set`'s `booster` slot. See `cl-gbdt:missing-
 ```text
 Return BOOSTER's model as a string.
 
-NUM-ITERATION behaves as it does for `save-model', `:best' included: LightGBM honors it,
-nil meaning every round; XGBoost has no iteration-limited variant of this call and signals
-`unsupported-argument' when NUM-ITERATION is supplied, an explicit integer or `:best'
-resolved to one alike.
+NIL includes all rounds. LightGBM accepts an integer limit and :BEST, which
+resolves to `booster-best-iteration' or signals `unsupported-argument' if none
+was recorded. On XGBoost any non-NIL limit signals `unsupported-argument'.
 ```
 
 ### Methods
@@ -3936,10 +3966,8 @@ left here is resolving :BEST, exactly as `save-model' above.
 Return BOOSTER's model as a JSON string via `XGBoosterSaveModelToBuffer'.
 
 Signals `unsupported-argument' when NUM-ITERATION is supplied: `XGBoosterSaveModelToBuffer''s
-config JSON has no iteration-limiting key, only `"format"' -- see `save-model' for the
-same guard on the sibling entry point, and for why silently ignoring it is not an option.
-:BEST is resolved by `%resolve-best-num-iteration' first, into an integer, which then
-meets this same check exactly as an explicit integer would.
+config JSON has no iteration-limiting key. :BEST is resolved by
+`%resolve-best-num-iteration' first, then refused like an explicit integer.
 
 `out_dptr' is XGBoost's own memory, copied out via `foreign-string-to-lisp' with an
 explicit `:count' from `out_len' rather than trusted to be null-terminated at the right
@@ -4704,17 +4732,18 @@ and `:cause') when a candidate was found but `cffi:load-foreign-library' rejects
 - **Exported from** `cl-gbdt`
 
 ```text
-Save BOOSTER's model to PATH.
+Save BOOSTER's model to PATH and return PATH.
 
-NUM-ITERATION limits how many boosted rounds are saved on LightGBM: nil means all of
-them, an integer that many, and `:best' resolves to BOOSTER's own `booster-best-iteration'
-first -- see `predict' for exactly when that resolution itself signals
-`unsupported-argument'. XGBoost has no such limit at all -- `XGBoosterSaveModel' always
-saves every round -- so supplying NUM-ITERATION there signals `unsupported-argument'
-whether it is an explicit integer or `:best' resolved to one; nothing about `:best' is
-special-cased around that check. A caller who wants an XGBoost model file that stops at
-the best iteration slices to it first with `cl-gbdt/xgboost:slice-model' and saves the
-slice instead.
+NIL saves all rounds. :BEST saves through the recorded `booster-best-iteration'
+inclusive, or signals `unsupported-argument' if there is no recorded best iteration.
+Load the file with the same backend and use the default `predict' to predict with
+the saved rounds.
+
+LightGBM also accepts an explicit integer limit. XGBoost signals
+`unsupported-argument' for an integer limit. Its :BEST support uses model slicing
+and signals `capability-unavailable' if the library cannot slice. A booster type
+that cannot be sliced, such as XGBoost's `gblinear', signals `foreign-call-error'.
+Saving preserves BOOSTER's rounds.
 ```
 
 ### Methods
@@ -4733,7 +4762,7 @@ instead.
 ```text
 Save BOOSTER's model to PATH via `LGBM_BoosterSaveModel'.
 
-NUM-ITERATION limits how many trees are saved, :BEST resolved by
+NUM-ITERATION limits how many boosting rounds are saved, :BEST resolved by
 `%resolve-best-num-iteration' first; nil saves all of them, which LightGBM spells as 0.
 Returns PATH.
 
@@ -4745,22 +4774,9 @@ nothing else does, so the keyword has no meaning below this layer.
 #### `(save-model (booster xgboost-booster) (path t) &key num-iteration)`
 
 ```text
-Save BOOSTER's model to PATH via `XGBoosterSaveModel'.
-
-Signals `unsupported-argument' when NUM-ITERATION is supplied: unlike LightGBM's
-`LGBM_BoosterSaveModel', `XGBoosterSaveModel' takes no iteration limit -- it always
-saves every boosted round -- and silently ignoring the argument would be exactly the
-failure mode `unsupported-argument' exists to prevent, per `%check-unsupported'. :BEST is
-resolved by `%resolve-best-num-iteration' first, into an integer, which then meets this
-same check exactly as an explicit integer would -- not special-cased around it. A caller
-who wants a file that stops at the best iteration slices to it first with
-`cl-gbdt/xgboost:slice-model' and saves the slice instead.
-
-Returns PATH.
-
-The procedure is Layer 1 and lives in `cl-gbdt/src/xgboost/api''s `save-model', which takes no
-:NUM-ITERATION at all. What is left here is the refusal above, which exists because the
-unified API promised a portable argument LightGBM honours and this library has no route for.
+Save BOOSTER's model to PATH and return PATH.
+Slice through the recorded best round for :BEST, and free the temporary booster
+even if writing the file fails. Explicit integer limits signal `unsupported-argument'.
 ```
 
 <a id="cl-gbdt-lightgbm-save-model"></a>
@@ -4938,6 +4954,46 @@ typed condition instead of a missing-symbol crash. The handle check runs first, 
 capability check, so handing this a LightGBM booster reports the wrong handle rather than
 the true-but-irrelevant news that the backend it came from cannot slice.
 ```
+
+<a id="cl-gbdt-task-parameters"></a>
+
+## `cl-gbdt:task-parameters`
+
+- **Kind** generic function
+- **Signature** `(task-parameters backend task &key num-classes)`
+- **Exported from** `cl-gbdt`
+
+```text
+Return a fresh native training parameter plist for TASK on BACKEND.
+The second and third values are its reported metric name and its early-stopping direction.
+
+TASK is one of `:regression' (squared error and RMSE), `:binary-classification'
+(logistic objective and log loss), `:multiclass-classification' (softmax
+probabilities and multiclass log loss), or `:ranking' (grouped LambdaRank and
+NDCG@10). Only `:multiclass-classification' takes NUM-CLASSES, an integer at least 2.
+An invalid task or class count signals `unsupported-argument'.
+
+Pass the first value to `train' as :PARAMETERS. Append native tuning parameters
+with distinct keys to add settings. To use a different objective or metric, supply
+the native parameters and early-stopping settings directly.
+```
+
+### Methods
+
+#### `(task-parameters (backend backend) (task t) &key (num-classes nil num-classes-p))`
+
+
+#### `(task-parameters (backend backend) (task t) &key num-classes)`
+
+```text
+Signal when BACKEND's unified API methods are unavailable.
+```
+
+#### `(task-parameters (backend lightgbm-backend) (task t) &key num-classes)`
+
+
+#### `(task-parameters (backend xgboost-backend) (task t) &key num-classes)`
+
 
 <a id="cl-gbdt-train"></a>
 
