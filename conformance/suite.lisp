@@ -34,6 +34,25 @@
        (loop :for i :below (array-total-size left)
              :always (<= (abs (- (row-major-aref left i) (row-major-aref right i))) 1d-6))))
 
+(defun missing-marker (matrix)
+  ;; Leave room for adapters that compare at single precision.
+  (loop :for candidate :from 999
+        :for marker := (float candidate (aref matrix 0 0))
+        :for tolerance := (* marker 1d-6)
+        :unless (loop :for index :below (array-total-size matrix)
+                      :for magnitude := (abs (row-major-aref matrix index))
+                      :thereis (<= (abs (- marker magnitude)) tolerance))
+          :return marker))
+
+(defun scores-with-missing-row (booster matrix marker)
+  (let ((marked (make-array (array-dimensions matrix) :element-type (array-element-type matrix))))
+    (dotimes (index (array-total-size matrix))
+      (setf (row-major-aref marked index) (row-major-aref matrix index)))
+    (dotimes (col (array-dimension matrix 1))
+      (setf (aref marked 0 col) marker))
+    (require-scores (cl-gbdt:predict booster marked :missing marker)
+                    (array-dimension matrix 0))))
+
 (defun require-metric (entries index metric)
   (let ((entry (find-if (lambda (entry)
                           (and (= (first entry) index)
@@ -42,6 +61,14 @@
     (assert (and (= (length entry) 3) (typep (third entry) 'double-float)) ()
       "Expected a double-float value for metric ~S on dataset ~D, got ~S."
       metric index entries)))
+
+(defun require-evaluation-provenance (provenance)
+  (ecase (getf provenance :value-source)
+    (:library-doubles
+     (let ((absent (gensym)))
+       (assert (eq (getf provenance :raw absent) absent))))
+    (:parsed-text
+     (assert (stringp (getf provenance :raw))))))
 
 (defun require-series (report index metric)
   (let ((series (find-if (lambda (series)
@@ -174,8 +201,10 @@
                              (when scores (assert (same-scores-p sparse scores))))))
       (run-optional-case suite :missing-value :predict
                          (lambda ()
-                           (require-scores (cl-gbdt:predict booster matrix :missing -999d0)
-                                           rows)))
+                           (let ((marker (missing-marker matrix)))
+                             (assert (same-scores-p
+                                      (scores-with-missing-row booster matrix (- marker))
+                                      (scores-with-missing-row booster matrix marker))))))
       (check (suite '(:predict :best-without-early-stopping))
         (expect-unsupported-argument "num-iteration"
                                      (lambda ()
@@ -219,10 +248,63 @@
                      (cl-gbdt:with-booster (reloaded loaded)
                        (assert (eq (cl-gbdt:handle-backend reloaded) (suite-backend suite)))
                        (assert (null (cl-gbdt:booster-training-set reloaded)))
+                       (assert (null (cl-gbdt:booster-validation-sets reloaded)))
+                       (check (suite '(:evaluation :reloaded-model))
+                         (multiple-value-bind (entries provenance) (cl-gbdt:evaluation reloaded)
+                           (assert (null entries))
+                           (require-evaluation-provenance provenance)))
                        (let ((predictions (cl-gbdt:predict reloaded matrix)))
                          (require-scores predictions (array-dimension matrix 0))
                          (when scores (assert (same-scores-p predictions scores)))))))))
           (uiop:delete-file-if-exists path))))))
+
+(defun watch-options (metric)
+  (list :metric metric :dataset 0 :direction :lower-is-better :rounds 1))
+
+(defun check-early-stopping (suite data)
+  (cond
+    ((supports-p suite :early-stopping)
+     (unless (supports-p suite :custom-evaluation)
+       (record-case suite :early-stopping-trigger :skip
+                    "Forcing a metric plateau requires custom evaluation."))
+     (check (suite '(:train :early-stopping-without-history))
+       (expect-unsupported-argument
+        "early-stopping"
+        (lambda ()
+          (cl-gbdt:with-booster
+              (trained (fit suite data :record-history nil
+                            :early-stopping (watch-options (suite-metric suite))))
+            (declare (ignore trained))))))
+     (check (suite '(:train :early-stopping))
+       (let* ((constant-metric-p (supports-p suite :custom-evaluation))
+              (metric (if constant-metric-p "conformance-metric" (suite-metric suite)))
+              (evaluation (when constant-metric-p
+                            (lambda (scores index)
+                              (declare (ignore scores index))
+                              (values metric 1d0)))))
+         (multiple-value-bind (booster report)
+             (fit suite data :num-rounds (max 3 (suite-num-rounds suite))
+                  :record-history t :evaluation evaluation :early-stopping (watch-options metric))
+           (cl-gbdt:with-booster (trained booster)
+             (let ((best (cl-gbdt:training-report-best-iteration report))
+                   (series (require-series report 0 metric)))
+               (assert (and (integerp best) (<= 1 best (length series))))
+               (assert (eql best (cl-gbdt:booster-best-iteration trained)))
+               (assert (= (elt series (1- best)) (cl-gbdt:training-report-best-score report)))
+               (when constant-metric-p
+                 (assert (= (length series) 2))
+                 (assert (= best 1))
+                 (assert (cl-gbdt:training-report-early-stopped-p report)))))))))
+    ((supports-p suite :evaluation-history)
+     (run-optional-case suite :early-stopping :train
+                        (lambda ()
+                          (cl-gbdt:with-booster
+                              (trained (fit suite data :record-history t
+                                            :early-stopping (watch-options (suite-metric suite))))
+                            (declare (ignore trained))))))
+    (t
+     (record-case suite '(:train :early-stopping) :skip
+                  "An isolated early-stopping refusal needs evaluation history."))))
 
 (defun check-training-options (suite data validation)
   (let* ((matrix (suite-matrix suite))
@@ -277,42 +359,7 @@
                                            (declare (ignore scores index))
                                            (values "conformance-metric" 1d0))))
              (declare (ignore trained)))))))
-    (when (supports-p suite :early-stopping)
-      (unless (supports-p suite :custom-evaluation)
-        (record-case suite :early-stopping-trigger :skip
-                     "Forcing a metric plateau requires custom evaluation."))
-      (check (suite '(:train :early-stopping-without-history))
-        (expect-unsupported-argument
-         "early-stopping"
-         (lambda ()
-           (cl-gbdt:with-booster
-               (trained (fit suite data :record-history nil
-                             :early-stopping (list :metric (suite-metric suite) :dataset 0
-                                                   :direction :lower-is-better :rounds 1)))
-             (declare (ignore trained))))))
-      (check (suite '(:train :early-stopping))
-        (let* ((constant-metric-p (supports-p suite :custom-evaluation))
-               (metric (if constant-metric-p "conformance-metric" (suite-metric suite)))
-               (evaluation (when constant-metric-p
-                             (lambda (scores index)
-                               (declare (ignore scores index))
-                               (values metric 1d0)))))
-          (multiple-value-bind (booster report)
-              (fit suite data :num-rounds (max 3 (suite-num-rounds suite))
-                   :record-history t :evaluation evaluation
-                   :early-stopping (list :metric metric :dataset 0
-                                         :direction :lower-is-better :rounds 1))
-            (cl-gbdt:with-booster (trained booster)
-              (let ((best (cl-gbdt:training-report-best-iteration report))
-                    (series (require-series report 0 metric)))
-                (assert (and (integerp best) (<= 1 best (length series))))
-                (assert (eql best (cl-gbdt:booster-best-iteration trained)))
-                (assert (= (elt series (1- best))
-                           (cl-gbdt:training-report-best-score report)))
-                (when constant-metric-p
-                  (assert (= (length series) 2))
-                  (assert (= best 1))
-                  (assert (cl-gbdt:training-report-early-stopped-p report)))))))))))
+    (check-early-stopping suite data)))
 
 (defun check-handle-lifetimes (suite)
   (let ((matrix (suite-matrix suite))
@@ -361,9 +408,10 @@
              (check (suite :update-one-iteration)
                (cl-gbdt:update-one-iteration booster))
              (check (suite :evaluation)
-               (let ((entries (cl-gbdt:evaluation booster)))
+               (multiple-value-bind (entries provenance) (cl-gbdt:evaluation booster)
                  (dotimes (index 2)
-                   (require-metric entries index (suite-metric suite)))))
+                   (require-metric entries index (suite-metric suite)))
+                 (require-evaluation-provenance provenance)))
              (check-model suite booster (check-predictions suite booster csr)))
         (check (suite :free-booster)
           (cl-gbdt:free-booster booster)
@@ -420,8 +468,8 @@ CASES is a list of (name status &optional detail) entries in execution order. A 
 a keyword or a list of keywords, and the status is :PASS, :FAIL, or :SKIP. STREAM receives
 one line per case when non-NIL. The suite frees the handles and files it creates.
 
-DATA-FUNCTION returns a dense floating-point matrix and a label vector for a learnable
-single-output task. It defaults to 16 rows with two features and binary labels. Column 1
+DATA-FUNCTION returns a dense floating-point matrix of finite values and a label vector
+for a single-output task. It defaults to 16 rows with two features and binary labels. Column 1
 (or column 0 on one-column fixtures) must be usable as a categorical feature when advertised.
 DATASET-PARAMETERS and TRAINING-PARAMETERS are backend parameter plists for the fixture.
 VALIDATION-FUNCTION, if supplied, receives BACKEND, matrix, labels, dataset parameters,

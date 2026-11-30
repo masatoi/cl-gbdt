@@ -447,7 +447,7 @@ The default fixture has 16 rows, two numeric features, and binary labels for a
 single-output model. Use `:dataset-parameters` and `:training-parameters` for
 engine-specific settings and `:metric` for a finite metric produced on both
 training and validation data. Use `:data-function` to supply a different
-matrix and label vector, returned as two values. An adapter advertising
+finite floating-point matrix and label vector, returned as two values. An adapter advertising
 `:categorical-features` needs the second column to contain valid category
 ordinals, or the first if the matrix has a single column. `:num-rounds` sets
 the training budget, and `:model-type` sets the temporary model file extension
@@ -465,9 +465,13 @@ pass flag and a list of `(case status &optional detail)` entries for CI or
 test framework integration. Pass `:stream nil` to use only the returned report.
 Each failure names the operation and gives the condition or failed assertion.
 False capability declarations produce skip entries for the positive cases,
-alongside separate checks of the documented refusal where applicable. For an
-adapter with early stopping and custom evaluation, a constant metric forces the
-run to stop. Early stopping without custom evaluation is checked against the
-fixture metric and the report lists the forced stop as skipped. Model slicing
-and multidimensional feature scores are also listed as skipped because the
-portable interface has no operation for them.
+alongside separate checks of the documented refusal where applicable.
+For advertised missing-value support, the prediction check uses two different
+sentinels that describe the same missing row and compares the results.
+An adapter with early stopping and custom evaluation is tested with a constant
+metric that forces the run to stop. Without custom evaluation, the suite checks
+early stopping against the fixture metric and reports the forced stop as
+skipped. The suite tests refusal of an unsupported early-stopping request when
+history is available, so the request exercises one absent capability at a time.
+Model slicing and multidimensional feature scores are also listed as skipped
+because the portable interface has no operation for them.

@@ -3,11 +3,13 @@
 (uiop:define-package #:cl-gbdt/tests/conformance/adapter
   (:use #:cl)
   (:import-from #:cl-gbdt)
-  (:export #:*accept-unsupported-missing*))
+  (:export #:*accept-unsupported-missing* #:*ignore-supported-missing*))
 
 (in-package #:cl-gbdt/tests/conformance/adapter)
 
 (defvar *accept-unsupported-missing* nil)
+
+(defvar *ignore-supported-missing* nil)
 
 (defclass example-backend (cl-gbdt:backend) ())
 (defclass example-dataset (cl-gbdt:dataset) ())
@@ -18,7 +20,8 @@
 (defmethod cl-gbdt:initialize-backend ((backend example-backend) &key path)
   (declare (ignore path))
   (setf (cl-gbdt:backend-capabilities backend)
-        '(:evaluation-history t :prediction-shape t :custom-objective t :custom-evaluation t)))
+        (list :evaluation-history t :prediction-shape t :custom-objective t :custom-evaluation t
+              :missing-value *ignore-supported-missing*)))
 
 (defmethod cl-gbdt:shutdown-backend ((backend example-backend))
   (declare (ignore backend)))
@@ -35,7 +38,8 @@
 (defmethod cl-gbdt:make-dataset ((backend example-backend) matrix
                                  &key label missing categorical-features &allow-other-keys)
   (when (and missing (not *accept-unsupported-missing*))
-    (require-capability backend :missing-value))
+    (require-capability backend :missing-value)
+    (unless (realp missing) (reject-argument backend :missing)))
   (when categorical-features (require-capability backend :categorical-features))
   (when (typep matrix 'cl-gbdt:csr-matrix) (require-capability backend :sparse-input))
   (cl-gbdt:make-handle 'example-dataset (cons matrix label) backend :dataset))
@@ -110,18 +114,22 @@
       (values results (array-dimensions results)))))
 
 (defun booster-datasets (booster)
-  (cons (cl-gbdt:booster-training-set booster) (cl-gbdt:booster-validation-sets booster)))
+  (let ((training (cl-gbdt:booster-training-set booster)))
+    (when training
+      (cons training (cl-gbdt:booster-validation-sets booster)))))
 
 (defmethod cl-gbdt:evaluation ((booster example-booster))
   (let ((model (cl-gbdt:handle-live-pointer booster)))
-    (loop :for data :in (booster-datasets booster)
-          :for index :from 0
-          :for prediction := (scores model (data-matrix data))
-          :for labels := (data-labels data)
-          :collect (list index "fixture-loss"
-                         (/ (loop :for label :across labels :for row :from 0
-                                  :sum (expt (- (aref prediction row 0) label) 2))
-                            (length labels))))))
+    (values
+     (loop :for data :in (booster-datasets booster)
+           :for index :from 0
+           :for prediction := (scores model (data-matrix data))
+           :for labels := (data-labels data)
+           :collect (list index "fixture-loss"
+                          (/ (loop :for label :across labels :for row :from 0
+                                   :sum (expt (- (aref prediction row 0) label) 2))
+                             (length labels))))
+     (list :value-source :library-doubles))))
 
 (defun initial-model (data)
   (let ((matrix (data-matrix data))
@@ -147,7 +155,8 @@
 
 (defmethod cl-gbdt:train ((backend example-backend) dataset
                           &key (num-rounds 4) valid-sets (record-history t)
-                            objective evaluation &allow-other-keys)
+                            objective evaluation early-stopping &allow-other-keys)
+  (when early-stopping (require-capability backend :early-stopping))
   (when (and evaluation (not record-history)) (reject-argument backend :evaluation))
   (let* ((datasets (mapcar (lambda (entry) (if (consp entry) (cdr entry) entry)) valid-sets))
          (names (cons nil (mapcar (lambda (entry) (when (consp entry) (car entry))) valid-sets)))
