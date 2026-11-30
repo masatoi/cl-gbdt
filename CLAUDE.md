@@ -88,7 +88,7 @@ implementations — **LightGBM** and **XGBoost** — exposing a single shared hi
 over both backends.
 
 **Status: functional.** Both backends implement
-all 13 generic functions of the unified API -- `make-dataset`, `train`, `predict`, and
+the generic functions of the unified API -- `make-dataset`, `train`, `predict`, and
 the rest -- against the real shared libraries, exercised by 1069 functional assertions
 across 18 test files in `cl-gbdt/tests/functional` (layer 2) on top of 710 assertions
 across 23 test files that need no shared library at all (layer 1).

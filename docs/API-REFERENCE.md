@@ -4741,8 +4741,9 @@ the saved rounds.
 
 LightGBM also accepts an explicit integer limit. XGBoost signals
 `unsupported-argument' for an integer limit. Its :BEST support uses model slicing
-and signals `capability-unavailable' if the library cannot slice. Saving does not
-modify BOOSTER.
+and signals `capability-unavailable' if the library cannot slice. A booster type
+that cannot be sliced, such as XGBoost's `gblinear', signals `foreign-call-error'.
+Saving preserves BOOSTER's rounds.
 ```
 
 ### Methods

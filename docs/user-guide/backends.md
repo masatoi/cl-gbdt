@@ -9,8 +9,8 @@ the first thing to get right:
 
 | System | What it carries |
 |---|---|
-| `cl-gbdt/lightgbm` | **Layer 1 alone.** Opens and closes the LightGBM shared library, and publishes LightGBM's own API: the fourteen finished operations `create-dataset`, `create-booster`, `update-one-iteration`, `predict`, `free-dataset`, `free-booster`, `save-model`, `load-model`, `model-to-string`, `feature-importance`, `evaluation`, `dataset-num-rows`, `dataset-num-features` and `create-dataset-from-file` -- a whole training run, the inference after it, persisting and reloading the model, reporting on it, and reading a dataset straight from a file -- plus `booster-eval`, `booster-eval-names` and the `lightgbm-backend` class, plus the shared basis a standalone caller needs: `open-backend`, `close-backend`, `backend-supports-p` and its siblings, `make-csr-matrix` and the `csr-matrix` readers, `handle-released-p`, `booster-training-set`, `booster-validation-sets`, and the whole condition hierarchy. **`cl-gbdt:train` and the other twelve portable generic functions are not part of it**, and loading it does not define the `cl-gbdt` package at all |
-| `cl-gbdt/lightgbm/unified` | That, plus `src/lightgbm/protocol.lisp` -- LightGBM's methods on all thirteen portable generics -- plus core `cl-gbdt` itself, which it depends on. This is what the [quick start](../../README.markdown#quick-start) loads, and what every example in these guides that calls `cl-gbdt:train` loads |
+| `cl-gbdt/lightgbm` | **Layer 1 alone.** Opens and closes the LightGBM shared library, and publishes LightGBM's own API: the fourteen finished operations `create-dataset`, `create-booster`, `update-one-iteration`, `predict`, `free-dataset`, `free-booster`, `save-model`, `load-model`, `model-to-string`, `feature-importance`, `evaluation`, `dataset-num-rows`, `dataset-num-features` and `create-dataset-from-file` -- a whole training run, the inference after it, persisting and reloading the model, reporting on it, and reading a dataset straight from a file -- plus `booster-eval`, `booster-eval-names` and the `lightgbm-backend` class, plus the shared basis a standalone caller needs: `open-backend`, `close-backend`, `backend-supports-p` and its siblings, `make-csr-matrix` and the `csr-matrix` readers, `handle-released-p`, `booster-training-set`, `booster-validation-sets`, and the whole condition hierarchy. **Load the unified system for `cl-gbdt:train` and the other portable generics** |
+| `cl-gbdt/lightgbm/unified` | The Layer 1 system, core `cl-gbdt`, and LightGBM's methods on the portable generics in `src/lightgbm/protocol.lisp`. The [quick start](../../README.markdown#quick-start) and examples that call `cl-gbdt:train` use this system |
 
 `cl-gbdt/xgboost` and `cl-gbdt/xgboost/unified` divide identically -- the same fourteen
 operations under the same names, different symbols in a different package -- and XGBoost's
@@ -127,19 +127,15 @@ and `tests/functional/xgboost-standalone.lisp` are the same run as a test, each 
 backend's public package and no other system *of this project* -- `rove` aside, they declare
 nothing -- so that the claim is enforced by the build rather than asserted here.
 
-**What a Layer 1 caller still cannot do** is `cl-gbdt:train`'s own concepts: the training
-report, early stopping, and `train`'s `:objective` and `:evaluation` callbacks. They stay
-where they are, built *around* the loop above rather than being operations inside it, so
-there is nothing at Layer 1 for them to be counterparts of. Everything else the thirteen
-generics carry now has a Layer 1 counterpart, but the two backends' lambda lists are not
-identical for the seven newest ones:
+The unified API adds [portable task settings and validation dataset construction](training.md#portable-task-settings),
+along with training reports, early stopping, and `train`'s `:objective` and
+`:evaluation` callbacks.
 
-- LightGBM's `save-model`, `model-to-string` and `feature-importance` take `:num-iteration`;
-  XGBoost's take none, its C API having no iteration limit on any of the three. The
-  `unsupported-argument` refusal a unified-API caller sees for that keyword on XGBoost is
-  signalled by the Layer 2 method, and exists only because LightGBM honours the argument.
-- `:num-iteration :best` is a Layer 2 concept -- `booster-best-iteration` is written by
-  `train` and nothing else -- and is refused at Layer 1 wherever the keyword exists at all.
+At Layer 1, LightGBM's `save-model`, `model-to-string` and `feature-importance`
+accept an iteration limit. XGBoost's corresponding Layer 1 functions use the full model.
+Call `cl-gbdt:save-model` with `:num-iteration :best` on either backend to save through
+the best round recorded by `train`. XGBoost slices the booster for that call and signals
+`unsupported-argument` for an explicit integer limit. See [best-iteration saving](training.md#num-iteration-best).
 
 Loading core `cl-gbdt` next to a Layer 1 system gives you the `cl-gbdt:` spelling but not the
 methods behind it, and asking for one anyway is a named condition rather than a bare
@@ -164,8 +160,8 @@ SIGNALED BACKEND-METHODS-NOT-LOADED
 
 `backend-methods-not-loaded` is a `backend-error`, so `handler-case` on the existing
 condition hierarchy already catches it; `backend-methods-not-loaded-generic-function` reads
-back which generic was asked for. Every one of the thirteen has such a default method, so
-whichever one a program reaches first says the same thing.
+back which generic was asked for. Each portable generic has a default method
+that signals this condition.
 
 ## Backend-specific packages
 

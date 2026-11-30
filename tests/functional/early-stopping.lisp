@@ -585,7 +585,13 @@ log-loss metric on the validation set at index 1 -- or NIL when REPORT has no su
          (dataset-parameters (getf fixture :dataset-parameters)))
     (multiple-value-bind (matrix labels)
         (make-multiclass-dataset :rows-per-class 8 :num-classes classes)
-      (let ((groups (when rankingp (list (length labels)))))
+      (let ((groups (when rankingp (list (length labels))))
+            (validation-matrix (make-array (array-dimensions matrix)
+                                           :element-type (array-element-type matrix))))
+        ;; Independent bins for these shifted features would differ from the training bins.
+        (dotimes (index (array-total-size matrix))
+          (setf (row-major-aref validation-matrix index)
+                (+ 100d0 (row-major-aref matrix index))))
         (multiple-value-bind (settings metric direction)
             (if multiclassp
                 (cl-gbdt:task-parameters backend task :num-classes classes)
@@ -602,8 +608,9 @@ log-loss metric on the validation set at index 1 -- or NIL when REPORT has no su
               (training (cl-gbdt:make-dataset backend matrix :label labels :group groups
                                                              :parameters dataset-parameters))
             (cl-gbdt:with-dataset
-                (validation (cl-gbdt:make-validation-dataset training matrix
-                                     :label labels :group groups :parameters dataset-parameters))
+                (validation (cl-gbdt:make-validation-dataset
+                             training validation-matrix :label labels :group groups
+                             :parameters dataset-parameters))
               (multiple-value-bind (booster report)
                   (cl-gbdt:train backend training :num-rounds 2
                                  :valid-sets (list (cons "valid" validation))

@@ -220,7 +220,8 @@ LightGBM accepts an explicit integer limit for `save-model` and accepts
 `:best` and integer limits for `model-to-string`. XGBoost accepts only
 `nil` for `model-to-string` and rejects explicit integer limits for
 `save-model`. For `:best`, `save-model` on XGBoost uses a temporary model
-slice and signals `capability-unavailable` if model slicing is unavailable.
+slice. It signals `capability-unavailable` if the library lacks slicing and
+`foreign-call-error` if the booster type cannot be sliced, as with `gblinear`.
 Call `cl-gbdt/xgboost:slice-model` directly to select a specific range.
 
 ### Turning recording off: `:record-history`

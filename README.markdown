@@ -27,8 +27,9 @@ been true since before there was a version number and has not changed -- but unt
 version number does not promise that a minor release keeps it. A breaking change will say so in
 its release notes.
 
-**Functional.** Both backends implement all 13 generic functions of the unified API --
-`make-dataset`, `dataset-num-rows`, `dataset-num-features`, `train`, `update-one-iteration`,
+**Functional.** Both backends implement the unified API's generic functions --
+`task-parameters`, `make-dataset`, `make-validation-dataset`,
+`dataset-num-rows`, `dataset-num-features`, `train`, `update-one-iteration`,
 `predict`, `save-model`, `load-model`, `model-to-string`, `feature-importance`, `evaluation`,
 `free-dataset` and `free-booster` -- against the real LightGBM and XGBoost shared libraries,
 exercised on every CI run by a functional suite that calls those libraries for real, on top of
