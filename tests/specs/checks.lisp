@@ -130,6 +130,41 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
     (ok (apply #'cl-gbdt/specs/parameters::denotes-p example)
         (format nil "accept ~S" example))))
 
+(deftest decimal-token-checks-use-round-to-nearest
+  (let ((saved (sb-int:get-floating-point-modes)))
+    (unwind-protect
+         (dolist (mode '(:zero :negative-infinity :positive-infinity))
+           (sb-int:set-floating-point-modes :rounding-mode mode)
+           (ok (cl-gbdt/specs/parameters::denotes-p 0.1d0 "0.1"))
+           (ok (cl-gbdt/specs/parameters::denotes-p -0.1d0 "-0.1"))
+           (ok (eq mode (getf (sb-int:get-floating-point-modes) :rounding-mode))))
+      (apply #'sb-int:set-floating-point-modes saved))))
+
+(deftest parameter-tokens-preserve-special-values-and-metric-lists
+  (dolist (example (list (list sb-ext:double-float-positive-infinity "Infinity" "-Infinity")
+                         (list sb-ext:single-float-negative-infinity "-Infinity" "Infinity")
+                         (list (sb-kernel:make-double-float #x7ff80000 1) "NaN" "0.0")
+                         (list -0d0 "-0.0" "0.0")
+                         (list '(:rmse) "(RMSE)" "(AUC L2)")
+                         (list '(:auc :l2 :rmse) "(AUC L2 RMSE)" "(AUC ...)")))
+    (destructuring-bind (value valid invalid) example
+      (ok (cl-gbdt/specs/parameters::denotes-p value valid))
+      (ok (not (cl-gbdt/specs/parameters::denotes-p value invalid))))))
+
+(defstruct (counted-parameter
+            (:print-object (lambda (object stream)
+                             (format stream "value-~D" (incf (counted-parameter-prints object))))))
+  (prints 0))
+
+(deftest parameter-contract-allows-objects-with-stateful-printers
+  (dolist (wrap (list #'identity #'list))
+    (let* ((object (make-counted-parameter))
+           (value (funcall wrap object)))
+      (ok (cl-gbdt/specs/parameters::denotes-p value "caller-defined spelling"))
+      (ok (zerop (counted-parameter-prints object)))
+      (ok (eq :passed (call-verdict 'cl-gbdt/src/parameters:normalize-parameters
+                                    (list (list :option value))))))))
+
 (deftest objective-rounding-at-representable-values-and-midpoints
   ;; The gap above 1 in binary32 is 2^-23. A quarter and three quarters of
   ;; that gap put the exact input on opposite sides of the midpoint.
@@ -167,6 +202,32 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
     (ok (eq :passed (call-verdict name (list (list :count (expt 10 309))))))
     (ok (eq :passed (call-verdict name (list (list :rate large :dangling))))
         "an odd plist still signals data-error before rendering any value")))
+
+(deftest incomplete-parameter-pairs-signal-before-key-conversion
+  (dolist (target '(cl-gbdt/src/parameters:normalize-parameters
+                    cl-gbdt/src/config/objective:objective-parameters))
+    (dolist (plist '((42) (:max-depth 2 42) (42 2 :objective)))
+      (ok (eq :passed (call-verdict target (list plist)))
+          (format nil "~S must signal DATA-ERROR for ~S" target plist)))))
+
+(deftest objective-parameter-snapshots-preserve-nested-values
+  (let* ((label (copy-seq "auc"))
+         (metrics (list label (list :rmse)))
+         (plist (list :metric metrics))
+         (before (cl-gbdt/specs/objective::parameter-graph-snapshot plist)))
+    (ok (eq :passed
+            (call-verdict 'cl-gbdt/src/config/objective:objective-parameters (list plist))))
+    (setf (car (second metrics)) :l2)
+    (ok (not (equal before (cl-gbdt/specs/objective::parameter-graph-snapshot plist))))
+    (setf (car (second metrics)) :rmse
+          (char label 0) #\A)
+    (ok (not (equal before (cl-gbdt/specs/objective::parameter-graph-snapshot plist)))))
+  (let ((cycle (list :auc)))
+    (setf (cdr cycle) cycle)
+    (let ((before (cl-gbdt/specs/objective::parameter-graph-snapshot cycle)))
+      (ok (equal before (cl-gbdt/specs/objective::parameter-graph-snapshot cycle)))
+      (setf (car cycle) :rmse)
+      (ok (not (equal before (cl-gbdt/specs/objective::parameter-graph-snapshot cycle)))))))
 
 (deftest declared-domains-exclude-what-the-targets-cannot-take
   ;; Every contract here is run by a generator that draws only well-formed calls, so a

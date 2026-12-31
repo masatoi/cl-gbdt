@@ -13,6 +13,7 @@
 
 (uiop:define-package #:cl-gbdt/specs/parameters
   (:use #:cl)
+  (:import-from #:alexandria #:proper-list-p)
   (:import-from #:cl-ppcre #:scan)
   (:import-from #:cl-spec/definitions
                 #:defgenerator
@@ -23,7 +24,8 @@
   (:import-from #:cl-gbdt/src/parameters
                 #:normalize-parameters)
   (:import-from #:cl-gbdt/specs/values
-                #:*parameter-keys*
+                #:draw-parameter-key
+                #:draw-parameter-value
                 #:pairs-plist
                 #:parameter-pair)
   (:export #:normalize-parameters-keeps-order-and-renames-keys
@@ -32,65 +34,81 @@
 
 (in-package #:cl-gbdt/specs/parameters)
 
-(defparameter *sampled-values*
-  (list 31 0.05 0.05d0 1/3 t nil "binary" :gbdt -7 1.0d-7)
-  "Values `normalize-parameters-arguments' draws from, one per rendering rule. The contract's
-input domain is wider than this sample.")
-
 (defun string-pair-p (object)
   "True when OBJECT is a (NAME . VALUE) cons of two strings."
   (and (consp object) (stringp (car object)) (stringp (cdr object))))
 
 (defun keys-are-parameter-keys-p (plist)
-  "True when every key position of PLIST -- position 0, 2, 4 and so on, the last element of
-an odd-length PLIST included -- holds a keyword or a string, as `parameter-key' states."
-  (loop :for key :in plist :by #'cddr :always (typep key '(or keyword string))))
+  "True when each key is a string designator."
+  (loop :for key :in plist :by #'cddr :always (typep key '(or string symbol character))))
 
 (defun parameter-name-string (key)
-  "Return KEY's name as a string key would spell it, `:num-leaves' as \"num_leaves\"."
-  (substitute #\_ #\- (string-downcase (symbol-name key))))
+  "Spell KEY using lower-case characters and one underscore for each hyphen."
+  (map 'string (lambda (char) (if (char= char #\-) #\_ (char-downcase char))) (string key)))
+
+(defun read-nearest-decimal (text float-format)
+  "Parse a native decimal under nearest rounding even when the caller selects another mode."
+  (with-standard-io-syntax
+    (let ((*read-default-float-format* float-format)
+          (*read-eval* nil)
+          (modes (sb-int:get-floating-point-modes)))
+      (unwind-protect
+          (progn
+            (sb-int:set-floating-point-modes :rounding-mode :nearest)
+            (read-from-string text))
+        (apply #'sb-int:set-floating-point-modes modes)))))
+
+(defun finite-number-text-p (value text)
+  "True when TEXT is one decimal token for VALUE, including its sign when it rounds to zero."
+  (and (scan "\\A[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\z" text)
+       (sb-int:with-float-traps-masked (:underflow :inexact)
+         (let ((expected (if (floatp value) value (coerce value 'double-float))))
+           (handler-case
+               (and (= (read-nearest-decimal text (type-of expected)) expected)
+                    (or (not (zerop expected))
+                        (eql (minusp (float-sign expected)) (char= (char text 0) #\-))))
+             ((or reader-error arithmetic-error) () nil))))))
 
 (defun denotes-p (value text)
-  "True when TEXT, `normalize-parameters''s rendering of VALUE, denotes VALUE.
-
-A string passes through with the same contents -- `string=', not `eq': what reaches the
-backend is the characters, and a copy would serve as well; T and NIL are \"true\" and
-\"false\"; any other symbol is its name, exactly; an integer is its decimal digits; a float or
-ratio carries no Lisp-only syntax -- no exponent marker other than `e', no `/' -- and reads back
-as the same number (a ratio as its `double-float')."
-  (typecase value
-    (string (string= value text))
-    ((eql t) (string= text "true"))
-    (null (string= text "false"))
-    (symbol (string= text (symbol-name value)))
-    (integer (and (scan "\\A[+-]?[0-9]+\\z" text)
-                  (= value (parse-integer text))))
-    ((or float ratio)
-     (and (scan "\\A[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\z" text)
-          (with-standard-io-syntax
-            (let* ((expected (if (floatp value) value (coerce value 'double-float)))
-                   (*read-default-float-format* (type-of expected))
-                   (*read-eval* nil))
-              (handler-case (= (read-from-string text) expected)
-                ((or reader-error arithmetic-error) () nil))))))))
+  "True when TEXT denotes VALUE under the corresponding backend rendering rule."
+  (and (stringp text)
+       (typecase value
+         (string (string= value text))
+         ((eql t) (string= text "true"))
+         (null (string= text "false"))
+         (symbol (string= text (symbol-name value)))
+         (integer (and (scan "\\A[+-]?[0-9]+\\z" text) (= value (parse-integer text))))
+         (float (cond ((sb-ext:float-nan-p value) (string= text "NaN"))
+                      ((sb-ext:float-infinity-p value)
+                       (string= text (if (minusp value) "-Infinity" "Infinity")))
+                      (t (finite-number-text-p value text))))
+         (ratio (finite-number-text-p value text))
+         (character (string= text (string value)))
+         (cons
+          ;; Metric names have a prescribed display. Other conses can contain cycles
+          ;; or objects with user-defined, stateful printers. Only check their string type.
+          (or (not (and (proper-list-p value)
+                        (every (lambda (item) (typep item '(or symbol string))) value)))
+              (let ((circle *print-circle*))
+                (with-standard-io-syntax
+                  (string= text (write-to-string value :escape nil :readably nil
+                                                       :circle circle))))))
+         (t t))))
 
 (defgenerator normalize-parameters-arguments ()
-  (let ((length (random 10)))
+  (let ((length (random 12)))
     (list (loop :for position :below length
-                :collect (if (evenp position)
-                             (let ((key (nth (random (length *parameter-keys*))
-                                             *parameter-keys*)))
-                               ;; Now and then the string spelling of the same key.
-                               (if (zerop (random 4)) (parameter-name-string key) key))
-                             (nth (random (length *sampled-values*)) *sampled-values*))))))
+                :collect (cond ((oddp position) (draw-parameter-value))
+                               ;; An odd plist must fail before even trying its first key.
+                               ((and (oddp length) (zerop (random 4))) (random 32))
+                               (t (draw-parameter-key)))))))
 
 (defspec-function normalize-parameters
-  "An even plist of keyword or string keys yields one string pair per key. Ratio values
-are rendered within double-float range. An odd plist signals data-error before rendering."
+  "An even plist yields one ordered name and value per pair. Any odd plist signals data-error."
   (:args (plist (list-of t)))
   (:args-generator normalize-parameters-arguments)
-  (:pre (and (keys-are-parameter-keys-p plist)
-             (or (oddp (length plist))
+  (:pre (or (oddp (length plist))
+            (and (keys-are-parameter-keys-p plist)
                  (loop :for value :in (rest plist) :by #'cddr
                        :always (or (not (typep value 'ratio))
                                    (<= (abs value) (rational most-positive-double-float)))))))
@@ -98,38 +116,35 @@ are rendered within double-float range. An odd plist signals data-error before r
    (:even-length
     (:when (evenp (length plist)))
     (:returns (list-of (satisfies string-pair-p)))
-    (:post (= (length result) (/ (length plist) 2))))
+    (:post (and (= (length result) (/ (length plist) 2))
+                (loop :for (key value) :on plist :by #'cddr
+                      :for (name . text) :in result
+                      :always (and (string= name (parameter-name-string key))
+                                   (denotes-p value text))))))
    (:odd-length
     (:when (oddp (length plist)))
     (:signals (type data-error)))))
 
 (defproperty normalize-parameters-keeps-order-and-renames-keys
     ((pairs (list-of parameter-pair :max-length 8)))
-  "One pair per key, in plist order; each name is the key lower-cased with `_' for `-'."
+  "One pair per key, in plist order, with each name lower-cased and hyphens changed to underscores."
   (:about normalize-parameters)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
   (let ((result (normalize-parameters (pairs-plist pairs))))
     (and (= (length result) (length pairs))
-         (every (lambda (pair entry)
-                  (let ((name (car entry)))
-                    ;; Compared with both sides' underscores read as dashes, so a string key
-                    ;; already spelled "num_leaves" is held to the same rule as `:num-leaves'.
-                    (and (stringp name)
-                         (notany (lambda (char) (or (char= char #\-) (upper-case-p char)))
-                                 name)
-                         (string-equal (substitute #\- #\_ name)
-                                       (substitute #\- #\_ (string (first pair)))))))
+         (every (lambda (pair entry) (string= (parameter-name-string (first pair)) (car entry)))
                 pairs result))))
 
 (defproperty normalize-parameters-values-denote-themselves
     ((pairs (list-of parameter-pair :max-length 8)))
-  "Every rendered value reads back as the value it came from, with no Lisp-only syntax."
+  "Each native value represents the corresponding input, including IEEE specials and lists."
   (:about normalize-parameters)
   (:kind :round-trip)
   (:trials (:smoke 20 :normal 200))
-  (every (lambda (pair entry) (denotes-p (second pair) (cdr entry)))
-         pairs (normalize-parameters (pairs-plist pairs))))
+  (let ((result (normalize-parameters (pairs-plist pairs))))
+    (and (= (length pairs) (length result))
+         (every (lambda (pair entry) (denotes-p (second pair) (cdr entry))) pairs result))))
 
 (defproperty normalize-parameters-ignores-the-caller-s-printer
     ((pairs (list-of parameter-pair :max-length 8))
@@ -137,17 +152,25 @@ are rendered within double-float range. An odd plist signals data-error before r
      (base (range integer 2 36))
      (radix boolean)
      (float-format (member single-float double-float short-float long-float))
-     (print-case (member :upcase :downcase :capitalize)))
-  "Scalar parameter values and lists of metric symbols are stable across printer bases,
-radix flags, default float formats and symbol case."
+     (print-case (member :upcase :downcase :capitalize))
+     (limit (range integer 0 3)))
+  "Rendering preserves the full metric names and order across caller printer settings."
   (:about normalize-parameters)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
   (let ((plist (list* :metric metrics (pairs-plist pairs))))
     (with-standard-io-syntax
-      (equal (normalize-parameters plist)
-             (let ((*print-base* base)
-                   (*print-radix* radix)
-                   (*read-default-float-format* float-format)
-                   (*print-case* print-case))
-               (normalize-parameters plist))))))
+      (let ((expected (format nil "(~{~A~^ ~})" (mapcar #'symbol-name metrics)))
+            (result (normalize-parameters plist)))
+        (and (equal expected (cdar result))
+             (equal result
+                    (let ((*print-base* base)
+                          (*print-radix* radix)
+                          (*read-default-float-format* float-format)
+                          (*print-case* print-case)
+                          (*print-length* limit)
+                          (*print-level* limit)
+                          (*print-pretty* t)
+                          (*print-lines* 1)
+                          (*print-right-margin* 5))
+                      (normalize-parameters plist))))))))

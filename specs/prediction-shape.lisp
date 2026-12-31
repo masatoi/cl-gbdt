@@ -41,9 +41,10 @@ function under test do not share the arithmetic they are checked against."
      (let ((rows (1+ (random 20)))
            (features (random 20))
            (classes (1+ (random 5))))
-       (list (* rows classes (1+ features)) rows features)))
+       ;; Negative exact multiples reach the class-count check with no remainder.
+       (list (* (if (zerop (random 3)) -1 1) rows classes (1+ features)) rows features)))
     (2 (list 0 (- (random 44) 3) (- (random 23) 2)))
-    (t (list (random 2001) (- (random 44) 3) (- (random 23) 2)))))
+    (t (list (- (random 4001) 2000) (- (random 44) 3) (- (random 23) 2)))))
 
 (defspec-function contrib-shape
   "Derive (ROWS CLASSES WIDTH) exactly when the counts admit one; otherwise NIL."
