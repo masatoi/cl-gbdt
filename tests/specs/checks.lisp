@@ -119,6 +119,64 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
   (handler-case (cl-spec:call-check-result-status (cl-spec:check-call name arguments))
     (cl-spec:invalid-call-arguments () :refused)))
 
+(defun wrapped-verdict (target wrapper arguments)
+  "Check a single call with a temporary implementation and always restore the target."
+  (let ((tag (gensym)))
+    (sb-int:encapsulate target tag wrapper)
+    (unwind-protect (call-verdict target arguments)
+      (sb-int:unencapsulate target tag))))
+
+(deftest parameter-contract-rejects-destructive-normalization
+  (let ((target 'cl-gbdt/src/parameters:normalize-parameters))
+    (dolist (position '(0 1))
+      (ok (eq :failed
+              (wrapped-verdict target
+                               (lambda (original plist)
+                                 (nstring-downcase (nth position plist))
+                                 (funcall original plist))
+                               (list (list (copy-seq "Tree-Method") (copy-seq "Hist")))))))
+    (ok (eq :failed
+            (wrapped-verdict target
+                             (lambda (original plist)
+                               (nstring-upcase (first plist))
+                               (funcall original plist))
+                             (list (list (copy-seq "dangling"))))))))
+
+(deftest generated-parameter-strings-are-fresh
+  ;; Replaying a draw must yield distinct mutable strings, including nested metric names.
+  (labels ((strings (value)
+             (typecase value
+               (string (list value))
+               (cons (mapcan #'strings value))))
+           (sample ()
+             (let ((*random-state* (sb-ext:seed-random-state 42)))
+               (loop :repeat 200
+                     :append (strings (list (cl-gbdt/specs/values:draw-parameter-key)
+                                            (cl-gbdt/specs/values:draw-parameter-value)))))))
+    (let ((first (sample)) (second (sample)))
+      (ok (equal first second))
+      (ok (member "MAX-DEPTH" first :test #'string=))
+      (ok (member "auc" first :test #'string=))
+      (ok (member "binary:logistic" first :test #'string=))
+      (ok (notany #'eq first second)))))
+
+(deftest history-contract-rejects-destructive-metric-changes
+  (ok (eq :failed
+          (wrapped-verdict 'cl-gbdt/src/training/history:training-report-from-history
+                           (lambda (original history rounds names)
+                             (nstring-upcase (second (caar history)))
+                             (funcall original history rounds names))
+                           (list (list (list (list 0 (copy-seq "auc") 1d0))) 1 (list nil))))))
+
+(deftest training-report-contract-allows-copying-the-series-list
+  (let ((series (cl-gbdt/src/training-report:make-training-series
+                 :index 0 :metric "auc" :values #(0.5d0))))
+    (ok (eq :passed
+            (wrapped-verdict 'cl-gbdt/src/training-report:make-training-report
+                             (lambda (original &key series num-rounds)
+                               (funcall original :series (copy-list series) :num-rounds num-rounds))
+                             (list :series (list series) :num-rounds 1))))))
+
 (deftest parameter-numbers-require-one-complete-decimal-token
   (dolist (example '((0.5d0 "0.5 0") (1/2 "0.5 ") (16d0 "#x10")
                      (1/2 "1/2") (0.5 "0.5f0") (1d0 "1e") (1d0 "1e99999")
@@ -129,6 +187,44 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
   (dolist (example '((1/2 "+.5") (0.5d0 "5E-1") (-31 "-31") (1d-7 "1.0e-7")))
     (ok (apply #'cl-gbdt/specs/parameters::denotes-p example)
         (format nil "accept ~S" example))))
+
+(deftest decimal-token-checks-use-round-to-nearest
+  (let ((saved (sb-int:get-floating-point-modes)))
+    (unwind-protect
+         (dolist (mode '(:zero :negative-infinity :positive-infinity))
+           (sb-int:set-floating-point-modes :rounding-mode mode)
+           (ok (cl-gbdt/specs/parameters::denotes-p 0.1d0 "0.1"))
+           (ok (cl-gbdt/specs/parameters::denotes-p -0.1d0 "-0.1"))
+           (ok (eq mode (getf (sb-int:get-floating-point-modes) :rounding-mode))))
+      (apply #'sb-int:set-floating-point-modes saved))))
+
+(deftest parameter-tokens-preserve-special-values-and-metric-lists
+  (dolist (example (list (list sb-ext:double-float-positive-infinity "Infinity" "-Infinity")
+                         (list sb-ext:single-float-negative-infinity "-Infinity" "Infinity")
+                         (list (sb-kernel:make-double-float #x7ff80000 1) "NaN" "0.0")
+                         (list -0d0 "-0.0" "0.0")
+                         (list (/ -1 (ash 1 1200)) "-0.0" "0.0")
+                         (list '(3 (:metric "auc")) "(3 (METRIC auc))" "(3 #)")
+                         (list '(1 3 5) "(1 3 5)" "")
+                         (list '(:rmse) "(RMSE)" "(AUC L2)")
+                         (list '(:auc :l2 :rmse) "(AUC L2 RMSE)" "(AUC ...)")))
+    (destructuring-bind (value valid invalid) example
+      (ok (cl-gbdt/specs/parameters::denotes-p value valid))
+      (ok (not (cl-gbdt/specs/parameters::denotes-p value invalid))))))
+
+(defstruct (counted-parameter
+            (:print-object (lambda (object stream)
+                             (format stream "value-~D" (incf (counted-parameter-prints object))))))
+  (prints 0))
+
+(deftest parameter-contract-allows-objects-with-stateful-printers
+  (dolist (wrap (list #'identity #'list))
+    (let* ((object (make-counted-parameter))
+           (value (funcall wrap object)))
+      (ok (cl-gbdt/specs/parameters::denotes-p value "caller-defined spelling"))
+      (ok (zerop (counted-parameter-prints object)))
+      (ok (eq :passed (call-verdict 'cl-gbdt/src/parameters:normalize-parameters
+                                    (list (list :option value))))))))
 
 (deftest objective-rounding-at-representable-values-and-midpoints
   ;; The gap above 1 in binary32 is 2^-23. A quarter and three quarters of
@@ -168,6 +264,32 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
     (ok (eq :passed (call-verdict name (list (list :rate large :dangling))))
         "an odd plist still signals data-error before rendering any value")))
 
+(deftest incomplete-parameter-pairs-signal-before-key-conversion
+  (dolist (target '(cl-gbdt/src/parameters:normalize-parameters
+                    cl-gbdt/src/config/objective:objective-parameters))
+    (dolist (plist '((42) (:max-depth 2 42) (42 2 :objective)))
+      (ok (eq :passed (call-verdict target (list plist)))
+          (format nil "~S must signal DATA-ERROR for ~S" target plist)))))
+
+(deftest objective-parameter-snapshots-preserve-nested-values
+  (let* ((label (copy-seq "auc"))
+         (metrics (list label (list :rmse)))
+         (plist (list :metric metrics))
+         (before (cl-gbdt/specs/values:parameter-graph-snapshot plist)))
+    (ok (eq :passed
+            (call-verdict 'cl-gbdt/src/config/objective:objective-parameters (list plist))))
+    (setf (car (second metrics)) :l2)
+    (ok (not (equal before (cl-gbdt/specs/values:parameter-graph-snapshot plist))))
+    (setf (car (second metrics)) :rmse
+          (char label 0) #\A)
+    (ok (not (equal before (cl-gbdt/specs/values:parameter-graph-snapshot plist)))))
+  (let ((cycle (list :auc)))
+    (setf (cdr cycle) cycle)
+    (let ((before (cl-gbdt/specs/values:parameter-graph-snapshot cycle)))
+      (ok (equal before (cl-gbdt/specs/values:parameter-graph-snapshot cycle)))
+      (setf (car cycle) :rmse)
+      (ok (not (equal before (cl-gbdt/specs/values:parameter-graph-snapshot cycle)))))))
+
 (deftest declared-domains-exclude-what-the-targets-cannot-take
   ;; Every contract here is run by a generator that draws only well-formed calls, so a
   ;; declared argument domain wider than what the target accepts never shows up in
@@ -177,6 +299,9 @@ Return `:refused' when ARGUMENTS miss the contract's declared argument specs, an
   (dolist (case
            (list (list "a plist whose key position holds a number"
                        'cl-gbdt/src/parameters:normalize-parameters
+                       (list (list 42 7)))
+                 (list "an objective plist with an invalid key"
+                       'cl-gbdt/src/config/objective:objective-parameters
                        (list (list 42 7)))
                  (list "a series built with none of its required initargs"
                        'cl-gbdt/src/training-report:make-training-series

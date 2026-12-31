@@ -2,8 +2,8 @@
 
 ## What this is
 
-`cl-gbdt/specs` registers six Function Specs and nine Properties with
-`cl-spec/definitions`. The Rove suite `cl-gbdt/tests/specs` checks all fifteen at seed 42.
+`cl-gbdt/specs` registers the project's Function Specs and Properties with
+`cl-spec/definitions`. The Rove suite `cl-gbdt/tests/specs` checks each one at seed 42.
 Both systems are optional. To run the suite from the shell:
 
 ```bash
@@ -15,6 +15,22 @@ CL_GBDT_TEST_SYSTEM=cl-gbdt/tests/specs ros run -- --non-interactive \
 In cl-mcp, load `cl-gbdt/specs/check-it` and use `spec-check-batch symbol=<target>`
 to run a function's contract and its directly registered Properties.
 [Contributor examples](../CONTRIBUTING.md#running-the-executable-specifications)
+
+## 2026-11-30 contract coverage
+
+`objective-parameters` now has a Function Spec for complete and incomplete plists. A
+Property of `objective-single-float` checks the type recorded in the error for a non-real
+element. Parameter generation exercises mixed-case string keys, metric lists, infinities
+and NaNs. The history contract captures the input before the call so an implementation
+that mutates a metric, a value or a dataset name cannot change the expected report too.
+These state-observing contracts can be rerun using an integer seed and fresh inputs.
+All seven Function Specs and ten Properties completed 200 trials at both seeds `42` and
+`9287`. Every declared case ran, and no Function Spec rejected a generated input.
+
+Both seeds `42` and `9287` caught an implementation of `contrib-shape` that accepted a
+negative exact multiple. At seed `42`, the history checks also caught an implementation
+that discarded every series only when `:early-stopped-p` was true. Both had passed the
+earlier generated checks.
 
 ## 2026-11-29 compatibility check
 

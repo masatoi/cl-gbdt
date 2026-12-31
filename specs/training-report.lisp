@@ -50,9 +50,12 @@
                 #:training-series-values)
   (:import-from #:cl-gbdt/specs/values
                 #:draw-finite-double)
-  (:export #:draw-metric
+  (:export #:draw-early-stopping-arguments
+           #:draw-metric
            #:draw-name
+           #:draw-report-value
            #:draw-values
+           #:series-contents
            #:series-values
            #:training-report-object
            #:training-series-object))
@@ -62,10 +65,27 @@
 (defparameter *metrics* '("l2" "auc" "binary_logloss")
   "Metric names the generators draw from.")
 
+(defun draw-report-value ()
+  "Sample NIL, both signed zeros, infinities and ordinary double-float scores."
+  (case (random 12)
+    ((0 1 2) nil)
+    (3 -0d0)
+    (4 0d0)
+    (5 sb-ext:double-float-negative-infinity)
+    (6 sb-ext:double-float-positive-infinity)
+    (otherwise (draw-finite-double))))
+
+(defun draw-early-stopping-arguments (rounds)
+  "Choose independently which early-stopping keywords to supply, including explicit NILs."
+  (append (when (zerop (random 2))
+            (list :best-iteration (if (zerop (random 3)) nil (random (1+ rounds)))))
+          (when (zerop (random 2)) (list :best-score (draw-report-value)))
+          (when (zerop (random 2)) (list :early-stopped-p (zerop (random 2))))))
+
 (defun draw-values ()
   "Return a fresh simple-vector of zero to five doubles and NILs."
   (coerce (loop :repeat (random 6)
-                :collect (if (zerop (random 3)) nil (draw-finite-double)))
+                :collect (draw-report-value))
           'simple-vector))
 
 (defun draw-name ()
@@ -99,6 +119,19 @@
                (training-report-best-score (nullable real))
                (training-report-early-stopped-p boolean))))
 
+(defun series-fields (index metric name values)
+  "Copy the reader-visible fields. EQUAL on the value list preserves signed zeros and NILs."
+  (list :pair (cons index (copy-seq metric))
+        :name (copy-seq name)
+        :values (coerce values 'list)))
+
+(defun series-contents (series)
+  "Snapshot a series with the documented simple-vector of values."
+  (let ((values (training-series-values series)))
+    (when (typep values 'simple-vector)
+      (series-fields (training-series-index series) (training-series-metric series)
+                     (training-series-name series) values))))
+
 (defgenerator make-training-series-arguments ()
   ;; Every required key, always; NAME only sometimes, so its NIL default is exercised too.
   (append (list :index (if (zerop (random 4)) (random 100000) (random 21))
@@ -117,11 +150,10 @@ contents it was built from."
   ;; NAME may be omitted: NIL is the documented unnamed series. The other three default to
   ;; NIL too, which no series slot admits, so a call without them is outside the contract.
   (:pre index-p metric-p values-p)
+  (:capture (before (series-fields index metric name values)))
   (:returns training-series-object)
-  (:post (and (eql (training-series-index result) index)
-              (equal (training-series-name result) name)
-              (equal (training-series-metric result) metric)
-              (equalp (training-series-values result) values))))
+  (:post (equal (series-contents result) before))
+  (:state-post (equal (series-fields index metric name values) before)))
 
 (defgenerator make-training-report-arguments ()
   ;; NUM-ROUNDS always; each other key only sometimes, so their NIL defaults are exercised.
@@ -132,18 +164,13 @@ contents it was built from."
                                   :collect (make-training-series
                                             :index (random 4) :name (draw-name)
                                             :metric (draw-metric) :values (draw-values)))))
-            (when (zerop (random 2))
-              (list :best-iteration (if (zerop (random 3)) nil (random (1+ rounds)))
-                    :best-score (if (zerop (random 3)) nil (draw-finite-double))))
-            (when (zerop (random 2))
-              (list :early-stopped-p (zerop (random 2)))))))
+            (draw-early-stopping-arguments rounds))))
 
 (defspec-function make-training-report
   "Given its round count, the report reports back through its readers the same contents it
 was built from."
-  ;; The slots' own documented domains, unbounded -- a best score may be an infinity, which a
-  ;; custom evaluation records for a value too large for a double; the generator keeps draws
-  ;; small and finite.
+  ;; The slots' own documented domains, unbounded -- a custom evaluation records a
+  ;; double-float infinity for a value too large for a double.
   (:args &key ((:series series) (list-of training-series-object))
               ((:num-rounds num-rounds) (range integer 0 *) num-rounds-p)
               ((:best-iteration best-iteration) (nullable (range integer 0 *)))
@@ -153,9 +180,13 @@ was built from."
   ;; Every other key may be omitted: NIL is an empty series list and "not determined" for the
   ;; three early-stopping fields. A report with no round count is outside the contract.
   (:pre num-rounds-p)
+  (:capture (members-before (copy-list series))
+            (contents-before (mapcar #'series-contents series)))
   (:returns training-report-object)
-  (:post (and (equal (training-report-series result) series)
+  (:post (and (equal (training-report-series result) members-before)
               (eql (training-report-num-rounds result) num-rounds)
               (eql (training-report-best-iteration result) best-iteration)
               (eql (training-report-best-score result) best-score)
-              (eq (training-report-early-stopped-p result) early-stopped-p))))
+              (eq (training-report-early-stopped-p result) early-stopped-p)))
+  (:state-post (equal series members-before)
+               (equal (mapcar #'series-contents series) contents-before)))

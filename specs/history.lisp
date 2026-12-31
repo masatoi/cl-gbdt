@@ -28,19 +28,17 @@
                 #:training-report-num-rounds
                 #:training-report-best-iteration
                 #:training-report-best-score
-                #:training-report-early-stopped-p
-                #:training-series-index
-                #:training-series-metric
-                #:training-series-name
-                #:training-series-values)
+                #:training-report-early-stopped-p)
   (:import-from #:cl-gbdt/src/training/history
                 #:training-report-from-history)
   (:import-from #:cl-gbdt/specs/training-report
+                #:draw-early-stopping-arguments
                 #:draw-metric
                 #:draw-name
+                #:draw-report-value
+                #:series-contents
                 #:training-report-object)
   (:import-from #:cl-gbdt/specs/values
-                #:draw-finite-double
                 #:finite-double)
   (:export #:history-yields-one-series-per-pair-in-first-appearance-order
            #:history-series-values-are-the-pair-s-values-in-order
@@ -73,13 +71,21 @@
   ;; "a sequence", per the docstring, read with `elt': a vector serves as well as a list.
   (or (list-of (nullable string)) (vector-of (nullable string))))
 
+(defspec sampled-report-value
+  (or (nullable finite-double) (member -0d0 0d0)))
+
+(defspec sampled-stopping-arguments
+  (plist (:optional (:best-iteration (nullable (range integer 0 6)))
+                    (:best-score sampled-report-value)
+                    (:early-stopped-p boolean))))
+
 ;;; What the Properties sample, and so the domain their claims are checked over: small
 ;;; histories, indices 0..3 against four names, three metric names so that pairs repeat.
 ;;; Built-in generation, so a counterexample shrinks. Not what the function accepts -- that is
 ;;; the three specs above.
 (defspec sampled-history-entry
   (and (type list)
-       (tuple (range integer 0 3) metric-name (nullable finite-double))))
+       (tuple (range integer 0 3) metric-name sampled-report-value)))
 
 (defspec sampled-history
   (list-of (list-of sampled-history-entry :max-length 6) :max-length 6))
@@ -93,17 +99,25 @@
   (loop :for entries :in history
         :append (loop :for (index metric) :in entries :collect (cons index metric))))
 
-(defun series-pair (series)
-  "SERIES's (INDEX . METRIC) pair."
-  (cons (training-series-index series) (training-series-metric series)))
+(defun copy-history (history)
+  "Copy every entry and its mutable metric name."
+  (loop :for entries :in history
+        :collect (loop :for (index metric value) :in entries
+                       :collect (list index (copy-seq metric) value))))
 
 (defun pair-values (history index metric)
-  "Every value HISTORY records for (INDEX, METRIC), in order, as a simple-vector."
-  (coerce (loop :for entries :in history
-                :append (loop :for (entry-index entry-metric value) :in entries
-                              :when (and (= entry-index index) (string= entry-metric metric))
-                                :collect value))
-          'simple-vector))
+  "Every value HISTORY records for (INDEX, METRIC), in order."
+  (loop :for entries :in history
+        :append (loop :for (entry-index entry-metric value) :in entries
+                      :when (and (= entry-index index) (string= entry-metric metric))
+                        :collect value)))
+
+(defun expected-history-series (history dataset-names)
+  "The expected pair, name and values for each series, in first-appearance order."
+  (loop :for (index . metric) :in (remove-duplicates (history-pairs history)
+                                                     :test #'equal :from-end t)
+        :collect (list :pair (cons index metric) :name (elt dataset-names index)
+                       :values (pair-values history index metric))))
 
 (defun names-cover-indices-p (history dataset-names)
   "True when DATASET-NAMES has an element at every dataset index HISTORY uses -- the only
@@ -112,26 +126,20 @@ positions the function reads, with `elt'."
         :always (loop :for (index) :in entries :always (< index (length dataset-names)))))
 
 (defgenerator training-report-from-history-arguments ()
-  ;; The contract's own sampling: up to six iterations of up to six entries over up to eight
-  ;; datasets, and a round count and early-stopping keys independent of HISTORY's length.
-  ;; A whole-call generator because DATASET-NAMES must cover HISTORY's indices.
+  ;; Dataset names must cover the indices. The round count and stopping keywords are
+  ;; independent of the number of recorded iterations.
   (let* ((datasets (1+ (random 8)))
+         (names (loop :repeat datasets :collect (draw-name)))
          (history (loop :repeat (random 7)
                         :collect (loop :repeat (random 7)
                                        :collect (list (random datasets) (draw-metric)
-                                                      (if (zerop (random 3))
-                                                          nil
-                                                          (draw-finite-double))))))
+                                                      (draw-report-value)))))
          (rounds (if (zerop (random 4)) (random 100000) (random 51))))
-    (append (list history rounds (loop :repeat datasets :collect (draw-name)))
-            (when (zerop (random 2))
-              (list :best-iteration (if (zerop (random 3)) nil (random (1+ rounds)))
-                    :best-score (if (zerop (random 3)) nil (draw-finite-double))))
-            (when (zerop (random 2))
-              (list :early-stopped-p (zerop (random 2)))))))
+    (list* history rounds (if (zerop (random 2)) names (coerce names 'vector))
+           (draw-early-stopping-arguments rounds))))
 
 (defspec-function training-report-from-history
-  "A well-formed report whose rounds and early-stopping fields are exactly what was passed."
+  "Preserve the input history and record all series and supplied stopping metadata."
   (:args (history evaluation-history)
          (num-rounds (range integer 0 *))
          (dataset-names history-dataset-names)
@@ -140,54 +148,59 @@ positions the function reads, with `elt'."
               ((:early-stopped-p early-stopped-p) boolean))
   (:args-generator training-report-from-history-arguments)
   (:pre (names-cover-indices-p history dataset-names))
+  (:capture (history-before (copy-history history))
+            (names-before (map 'list #'copy-seq dataset-names)))
   (:returns training-report-object)
   (:post (and (= (training-report-num-rounds result) num-rounds)
               (eql (training-report-best-iteration result) best-iteration)
               (eql (training-report-best-score result) best-score)
-              (eq (training-report-early-stopped-p result) early-stopped-p))))
+              (eq (training-report-early-stopped-p result) early-stopped-p)
+              (equal (mapcar #'series-contents (training-report-series result))
+                     (expected-history-series history-before names-before))))
+  (:state-post (equal history history-before)
+               (equal (coerce dataset-names 'list) names-before)))
 
-(defun check-history-series-at-round-counts (history dataset-names predicate)
-  "Check the reported count and test the series at zero, the history length and a larger count."
-  (let ((iterations (length history)))
-    (loop :for rounds :in (list 0 iterations (1+ iterations))
-          :for report := (training-report-from-history history rounds dataset-names)
-          :always (and (= rounds (training-report-num-rounds report))
-                       (funcall predicate (training-report-series report))))))
+(defun check-history-series-at-round-counts (history dataset-names stopping-arguments field)
+  "Compare each pair and its FIELD at zero, the history length and a larger count."
+  (flet ((project (series)
+           (loop :for item :in series :collect (list (getf item :pair) (getf item field)))))
+    (let* ((history-before (copy-history history))
+           (names-before (map 'list #'copy-seq dataset-names))
+           (iterations (length history))
+           (expected (project (expected-history-series history-before names-before))))
+      (loop :for rounds :in (list 0 iterations (1+ iterations))
+            :for report := (apply #'training-report-from-history history rounds dataset-names
+                                  stopping-arguments)
+            :always (and (= rounds (training-report-num-rounds report))
+                         (equal history history-before)
+                         (equal (coerce dataset-names 'list) names-before)
+                         (equal expected
+                                (project (mapcar #'series-contents
+                                                 (training-report-series report)))))))))
 
 (defproperty history-yields-one-series-per-pair-in-first-appearance-order
-    ((history sampled-history) (dataset-names sampled-dataset-names))
+    ((history sampled-history) (dataset-names sampled-dataset-names)
+     (stopping-arguments sampled-stopping-arguments))
   "Series are HISTORY's distinct (index, metric) pairs, in the order each was first seen."
   (:about training-report-from-history)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
-  (let ((expected (remove-duplicates (history-pairs history) :test #'equal :from-end t)))
-    (check-history-series-at-round-counts
-     history dataset-names
-     (lambda (series) (equal expected (mapcar #'series-pair series))))))
+  (check-history-series-at-round-counts history dataset-names stopping-arguments :pair))
 
 (defproperty history-series-values-are-the-pair-s-values-in-order
-    ((history sampled-history) (dataset-names sampled-dataset-names))
+    ((history sampled-history) (dataset-names sampled-dataset-names)
+     (stopping-arguments sampled-stopping-arguments))
   "A series holds every value its pair was recorded with, in iteration order, NIL included."
   (:about training-report-from-history)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
-  (check-history-series-at-round-counts
-   history dataset-names
-   (lambda (series)
-     (loop :for item :in series
-           :always (equalp (training-series-values item)
-                           (pair-values history (training-series-index item)
-                                        (training-series-metric item)))))))
+  (check-history-series-at-round-counts history dataset-names stopping-arguments :values))
 
 (defproperty history-series-name-is-the-dataset-s-name
-    ((history sampled-history) (dataset-names sampled-dataset-names))
+    ((history sampled-history) (dataset-names sampled-dataset-names)
+     (stopping-arguments sampled-stopping-arguments))
   "Every series at dataset index N carries DATASET-NAMES's element N."
   (:about training-report-from-history)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
-  (check-history-series-at-round-counts
-   history dataset-names
-   (lambda (series)
-     (loop :for item :in series
-           :always (equal (training-series-name item)
-                          (elt dataset-names (training-series-index item)))))))
+  (check-history-series-at-round-counts history dataset-names stopping-arguments :name))

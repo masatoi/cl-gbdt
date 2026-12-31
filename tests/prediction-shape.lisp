@@ -41,5 +41,7 @@
 (deftest contrib-shape-answers-nil-for-degenerate-counts
   (testing "zero rows"
     (ok (null (contrib-shape 0 0 4)) "what zero rows derives"))
+  (testing "a negative total exactly divisible by rows times width"
+    (ok (null (contrib-shape -4 2 1))))
   (testing "a negative feature count"
     (ok (null (contrib-shape 270 18 -1)) "what a negative feature count derives")))

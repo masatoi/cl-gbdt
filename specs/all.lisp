@@ -38,6 +38,7 @@
   (list 'cl-gbdt/src/config/prediction-shape:contrib-shape
         'cl-gbdt/src/parameters:normalize-parameters
         'cl-gbdt/src/config/objective:objective-single-float
+        'cl-gbdt/src/config/objective:objective-parameters
         'cl-gbdt/src/training-report:make-training-series
         'cl-gbdt/src/training-report:make-training-report
         'cl-gbdt/src/training/history:training-report-from-history))
@@ -47,6 +48,7 @@
   (list 'cl-gbdt/specs/parameters:normalize-parameters-keeps-order-and-renames-keys
         'cl-gbdt/specs/parameters:normalize-parameters-values-denote-themselves
         'cl-gbdt/specs/parameters:normalize-parameters-ignores-the-caller-s-printer
+        'cl-gbdt/specs/objective:objective-single-float-reports-the-offending-type
         'cl-gbdt/specs/objective:objective-parameters-ends-with-the-one-canonical-objective
         'cl-gbdt/specs/objective:objective-parameters-keeps-every-other-entry-in-order
         'cl-gbdt/specs/objective:objective-parameters-is-idempotent
