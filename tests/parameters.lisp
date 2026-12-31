@@ -168,6 +168,29 @@
                      "#1=(metric . #1#)")
                    results))))))
 
+(deftest normalize-parameters-preserves-list-float-format-and-dotted-pairs
+  (let ((*read-default-float-format* 'double-float)
+        (*print-circle* nil) (*print-length* nil) (*print-level* nil))
+    (ok (equal '(("alpha" . "(0.5)") ("a" . "(1 . 2)") ("b" . "(1 2 3 . 4)"))
+               (cl-gbdt:normalize-parameters
+                '(:alpha (0.5d0) :a (1 . 2) :b (1 2 3 . 4)))))))
+
+(deftest normalize-parameters-guards-cycles-with-only-one-printer-bound
+  (flet ((display (kind length level)
+           (let* ((*print-length* length) (*print-level* level)
+                  (*print-circle* nil) (*print-pretty* nil)
+                  (token (make-bounded-display-token))
+                  (value (if (eq kind :vector) (vector token nil) (list token nil))))
+             (ecase kind
+               (:cdr (setf (cdr value) value))
+               (:car (setf (second value) value))
+               (:vector (setf (aref value 1) value)))
+             (handler-case (cdar (cl-gbdt:normalize-parameters (list :value value)))
+               (error () :unbounded)))))
+    (ok (equal "#1=(metric . #1#)" (display :cdr nil 1)))
+    (ok (equal "#1=(metric #1#)" (display :car 2 nil)))
+    (ok (equal "#1=#(metric #1#)" (display :vector 2 nil)))))
+
 (deftest normalize-parameters-renders-in-range-ratios-with-inexact-and-underflow-trapped
   (let* ((saved (sb-int:get-floating-point-modes))
          (tiny (/ 1 (ash 1 1200)))
