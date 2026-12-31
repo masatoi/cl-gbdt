@@ -26,6 +26,7 @@
   (:import-from #:cl-gbdt/specs/values
                 #:draw-parameter-key
                 #:draw-parameter-value
+                #:parameter-graph-snapshot
                 #:pairs-plist
                 #:parameter-pair)
   (:export #:normalize-parameters-keeps-order-and-renames-keys
@@ -69,6 +70,29 @@
                         (eql (minusp (float-sign expected)) (char= (char text 0) #\-))))
              ((or reader-error arithmetic-error) () nil))))))
 
+(defun parameter-list-text (value)
+  "Return the full expected spelling for finite lists of symbols, strings and integers.
+Avoid invoking user-defined printers or descending into cycles."
+  (let ((seen (make-hash-table :test #'eq)))
+    (labels ((supported-p (item)
+               (cond ((atom item) (typep item '(or string symbol integer)))
+                     ((gethash item seen) (eq (gethash item seen) :done))
+                     (t (setf (gethash item seen) :active)
+                        (and (proper-list-p item)
+                             (every #'supported-p item)
+                             (setf (gethash item seen) :done))))))
+      (when (supported-p value)
+        (let ((circle *print-circle*))
+          (with-standard-io-syntax
+            (write-to-string value :escape nil :readably nil :circle circle)))))))
+
+(defun expected-parameter-value (value)
+  "Freeze strings and the expected list display before calling the target."
+  (typecase value
+    (string (copy-seq value))
+    (cons (or (parameter-list-text value) value))
+    (t value)))
+
 (defun denotes-p (value text)
   "True when TEXT denotes VALUE under the corresponding backend rendering rule."
   (and (stringp text)
@@ -84,15 +108,8 @@
                       (t (finite-number-text-p value text))))
          (ratio (finite-number-text-p value text))
          (character (string= text (string value)))
-         (cons
-          ;; Metric names have a prescribed display. Other conses can contain cycles
-          ;; or objects with user-defined, stateful printers. Only check their string type.
-          (or (not (and (proper-list-p value)
-                        (every (lambda (item) (typep item '(or symbol string))) value)))
-              (let ((circle *print-circle*))
-                (with-standard-io-syntax
-                  (string= text (write-to-string value :escape nil :readably nil
-                                                       :circle circle))))))
+         (cons (let ((expected (parameter-list-text value)))
+                 (or (null expected) (string= expected text))))
          (t t))))
 
 (defgenerator normalize-parameters-arguments ()
@@ -112,18 +129,25 @@
                  (loop :for value :in (rest plist) :by #'cddr
                        :always (or (not (typep value 'ratio))
                                    (<= (abs value) (rational most-positive-double-float)))))))
+  (:capture
+   (before (parameter-graph-snapshot plist))
+   (expected (when (evenp (length plist))
+               (loop :for (key value) :on plist :by #'cddr
+                     :collect (cons (parameter-name-string key)
+                                    (expected-parameter-value value))))))
   (:cases
    (:even-length
     (:when (evenp (length plist)))
     (:returns (list-of (satisfies string-pair-p)))
-    (:post (and (= (length result) (/ (length plist) 2))
-                (loop :for (key value) :on plist :by #'cddr
+    (:post (and (= (length result) (length expected))
+                (loop :for (key . value) :in expected
                       :for (name . text) :in result
-                      :always (and (string= name (parameter-name-string key))
-                                   (denotes-p value text))))))
+                      :always (and (string= name key) (denotes-p value text)))))
+    (:state-post (equal before (parameter-graph-snapshot plist))))
    (:odd-length
     (:when (oddp (length plist)))
-    (:signals (type data-error)))))
+    (:signals (type data-error))
+    (:state-post (equal before (parameter-graph-snapshot plist))))))
 
 (defproperty normalize-parameters-keeps-order-and-renames-keys
     ((pairs (list-of parameter-pair :max-length 8)))
@@ -131,10 +155,12 @@
   (:about normalize-parameters)
   (:kind :invariant)
   (:trials (:smoke 20 :normal 200))
-  (let ((result (normalize-parameters (pairs-plist pairs))))
-    (and (= (length result) (length pairs))
-         (every (lambda (pair entry) (string= (parameter-name-string (first pair)) (car entry)))
-                pairs result))))
+  (let* ((plist (pairs-plist pairs))
+         (before (parameter-graph-snapshot plist))
+         (names (loop :for pair :in pairs :collect (parameter-name-string (first pair))))
+         (result (normalize-parameters plist)))
+    (and (equal before (parameter-graph-snapshot plist))
+         (equal names (mapcar #'car result)))))
 
 (defproperty normalize-parameters-values-denote-themselves
     ((pairs (list-of parameter-pair :max-length 8)))
@@ -142,9 +168,13 @@
   (:about normalize-parameters)
   (:kind :round-trip)
   (:trials (:smoke 20 :normal 200))
-  (let ((result (normalize-parameters (pairs-plist pairs))))
-    (and (= (length pairs) (length result))
-         (every (lambda (pair entry) (denotes-p (second pair) (cdr entry))) pairs result))))
+  (let* ((plist (pairs-plist pairs))
+         (before (parameter-graph-snapshot plist))
+         (expected (loop :for pair :in pairs :collect (expected-parameter-value (second pair))))
+         (result (normalize-parameters plist)))
+    (and (equal before (parameter-graph-snapshot plist))
+         (= (length expected) (length result))
+         (every #'denotes-p expected (mapcar #'cdr result)))))
 
 (defproperty normalize-parameters-ignores-the-caller-s-printer
     ((pairs (list-of parameter-pair :max-length 8))

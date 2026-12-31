@@ -183,7 +183,7 @@ was built from."
   (:capture (members-before (copy-list series))
             (contents-before (mapcar #'series-contents series)))
   (:returns training-report-object)
-  (:post (and (eq (training-report-series result) series)
+  (:post (and (equal (training-report-series result) members-before)
               (eql (training-report-num-rounds result) num-rounds)
               (eql (training-report-best-iteration result) best-iteration)
               (eql (training-report-best-score result) best-score)

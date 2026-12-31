@@ -30,6 +30,7 @@
            #:finite-double-generator
            #:non-integer-ratio
            #:non-integer-ratio-generator
+           #:parameter-graph-snapshot
            #:parameter-key
            #:parameter-key-generator
            #:parameter-pair
@@ -80,8 +81,9 @@ from a registered spec, so the whole-call generators elsewhere call this directl
   "Draw a backend keyword, another string designator, or a fresh mixed-character string."
   (case (random 5)
     ((0 1) (random-elt *parameter-keys*))
-    (2 (random-elt '("" "MAX-DEPTH" "ObJeCtIvE" "My--CUSTOM_Key.9" " NUM-Leaves "
-                     #\Q #\- nil speed)))
+    (2 (let ((key (random-elt '("" "MAX-DEPTH" "ObJeCtIvE" "My--CUSTOM_Key.9"
+                                 " NUM-Leaves " #\Q #\- nil speed))))
+         (if (stringp key) (copy-seq key) key)))
     (otherwise (draw-parameter-string))))
 
 (defgenerator parameter-key-generator ()
@@ -107,12 +109,12 @@ from a registered spec, so the whole-call generators elsewhere call this directl
     (4 (zerop (random 2)))
     (5 (random-elt '(:gbdt :dart :rf :binary :multiclass)))
     (6 (if (zerop (random 2))
-           (random-elt '("" "binary:logistic" "rank_xendcg" "miX-2"))
+           (copy-seq (random-elt '("" "binary:logistic" "rank_xendcg" "miX-2")))
            (draw-parameter-string)))
     (7 (loop :repeat (1+ (random 5)) :collect (random-elt '(:auc :l2 :rmse :mae))))
-    (8 (list (random 10) (list :metric (if (zerop (random 2)) "auc" "l2"))))
+    (8 (list (random 10) (list :metric (copy-seq (if (zerop (random 2)) "auc" "l2")))))
     (9 (random-elt (list -0f0 -0d0 least-positive-double-float
-                         most-positive-double-float (/ 1 (ash 1 1200)))))
+                         most-positive-double-float (/ 1 (ash 1 1200)) (/ -1 (ash 1 1200)))))
     (otherwise
      (case (random 6)
        (0 sb-ext:single-float-positive-infinity)
@@ -136,6 +138,27 @@ from a registered spec, so the whole-call generators elsewhere call this directl
 ;;; well as a list; the helpers below destructure lists.
 (defspec parameter-pair
   (and (type list) (tuple parameter-key parameter-value)))
+
+(defun parameter-graph-snapshot (root)
+  "Return a finite snapshot of ROOT's conses and strings suitable for comparison with EQUAL."
+  (let ((seen (make-hash-table :test #'eq))
+        (pending (list root))
+        (tokens '()))
+    (loop :while pending
+          :do (let ((node (pop pending)))
+                (typecase node
+                  (cons
+                   (multiple-value-bind (id seen-p) (gethash node seen)
+                     (if seen-p
+                         (push (cons :reference id) tokens)
+                         (progn
+                           (setf (gethash node seen) (hash-table-count seen))
+                           (push :cons tokens)
+                           (push (cdr node) pending)
+                           (push (car node) pending)))))
+                  (string (push (copy-seq node) tokens))
+                  (t (push (cons :atom node) tokens)))))
+    (nreverse tokens)))
 
 (defun pairs-plist (pairs)
   "Return the plist whose key/value pairs are PAIRS, a list of (KEY VALUE) lists, in order."

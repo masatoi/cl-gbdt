@@ -28,6 +28,7 @@
                 #:draw-finite-double
                 #:draw-parameter-key
                 #:draw-parameter-value
+                #:parameter-graph-snapshot
                 #:pairs-plist
                 #:parameter-value
                 #:plist-pairs)
@@ -190,27 +191,6 @@ them. Restated, not imported -- see this file's header.")
 
 (defun retained-parameter-pairs (pairs)
   (remove-if (lambda (pair) (objective-alias-p (first pair))) pairs))
-
-(defun parameter-graph-snapshot (root)
-  "Return a finite snapshot of ROOT's conses and strings suitable for comparison with EQUAL."
-  (let ((seen (make-hash-table :test #'eq))
-        (pending (list root))
-        (tokens '()))
-    (loop :while pending
-          :do (let ((node (pop pending)))
-                (typecase node
-                  (cons
-                   (multiple-value-bind (id seen-p) (gethash node seen)
-                     (if seen-p
-                         (push (cons :reference id) tokens)
-                         (progn
-                           (setf (gethash node seen) (hash-table-count seen))
-                           (push :cons tokens)
-                           (push (cdr node) pending)
-                           (push (car node) pending)))))
-                  (string (push (copy-seq node) tokens))
-                  (t (push (cons :atom node) tokens)))))
-    (nreverse tokens)))
 
 (defspec-function objective-parameters
   "Rewrite the objective aliases in a complete plist. Reject an incomplete key/value pair."
