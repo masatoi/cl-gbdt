@@ -15,10 +15,9 @@
   (:import-from #:cl-gbdt/src/conditions
                 #:dimension-mismatch
                 #:unsupported-element-type)
-  ;; Imported, not reached through an export: `src/parameters' is one of the packages
-  ;; `src/all.lisp' re-exports into `CL-GBDT', so exporting `parameter-name' there would
-  ;; publish it as public API. Importing it here names the one file that needs it instead.
+  ;; Keep these helpers private in the parameters package, which CL-GBDT re-exports.
   (:import-from #:cl-gbdt/src/parameters
+                #:ensure-parameter-plist
                 #:parameter-name)
   (:export #:check-objective-result
            #:objective-single-float
@@ -184,8 +183,9 @@ for where the five come from.
 
 Every other parameter passes through in its original order, `num_class' included: it is still
 what tells LightGBM how many output groups a multiclass custom objective has, and forcing the
-objective to \"none\" does not supply it."
-  (append (loop :for (key value) :on parameters :by #'cddr
+objective to \"none\" does not supply it. An incomplete pair signals `data-error' before
+any key is examined."
+  (append (loop :for (key value) :on (ensure-parameter-plist parameters) :by #'cddr
                 :unless (member (parameter-name key) *objective-parameter-names*
                                 :test #'string=)
                   :append (list key value))

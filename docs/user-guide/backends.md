@@ -314,8 +314,10 @@ native dataset parameters, such as `:max-bin`, in `make-dataset`. XGBoost signal
 `unsupported-argument` for any non-NIL `:parameters` in `make-dataset`. Use its dedicated
 dataset keywords, such as `:missing`, for supported creation options.
 
-`normalize-parameters` downcases each key, converts dashes to underscores, and renders each
-value as a string.
+`normalize-parameters` lowercases each key, converts dashes to underscores, and renders each
+value as a string. For example, `:max-depth` and `"Max-Depth"` both name `max_depth`.
+Backend-specific keys pass through. An odd-length plist signals `cl-gbdt:data-error`
+before any key or value is converted, including when `train` uses a custom objective.
 
 ```lisp
 (ql:quickload :cl-gbdt :silent t)
@@ -332,9 +334,13 @@ Output:
  ("early_stopping_round" . "false"))
 ```
 
-`t`/`nil` become LightGBM's own spelling for a boolean, `"true"`/`"false"`; a ratio
-prints as a decimal, not `"1/3"`; a string value passes through unquoted -- see
-`:objective "binary:logistic"` below, whose colon survives intact.
+`t` and `nil` become `"true"` and `"false"`. Ratios are converted to double-float and
+printed in decimal. Floating-point infinities and NaNs use the tokens `"Infinity"`,
+`"-Infinity"` and `"NaN"`. Each backend determines which values a particular parameter accepts.
+String values pass through unquoted, so `:objective "binary:logistic"` keeps its colon.
+Lists of metric names retain their full Lisp spelling even in a REPL that abbreviates
+long lists. To send a backend-specific metric string, supply it directly, for example
+`:metric "binary_logloss,auc"` for LightGBM.
 
 ## Asking a backend what it can do
 

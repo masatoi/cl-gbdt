@@ -11,6 +11,7 @@
                 #:objective-single-float
                 #:objective-parameters)
   (:import-from #:cl-gbdt/src/conditions
+                #:data-error
                 #:dimension-mismatch
                 #:unsupported-element-type
                 #:unsupported-element-type-given))
@@ -160,9 +161,25 @@
   (ok (equal (objective-parameters '(:num-leaves 7 :objective "regression" :verbose -1))
              '(:num-leaves 7 :verbose -1 :objective "none"))))
 
+(deftest objective-parameters-leaves-the-callers-keys-and-values-intact
+  (let* ((metrics (list (copy-seq "AuC") :l2))
+         (parameters (list (copy-seq "MeTrIc") metrics (copy-seq "LoSs") :binary
+                           :feature-fraction 1/2 (copy-seq "APp") :regression)))
+    (ok (equal (objective-parameters parameters)
+               '("MeTrIc" ("AuC" :l2) :feature-fraction 1/2 :objective "none")))
+    (ok (equal parameters
+               '("MeTrIc" ("AuC" :l2) "LoSs" :binary :feature-fraction 1/2 "APp" :regression)))))
+
 (deftest objective-parameters-adds-none-when-nothing-asked-for-an-objective
   (ok (equal (objective-parameters '()) '(:objective "none")))
   (ok (equal (objective-parameters '(:num-leaves 7)) '(:num-leaves 7 :objective "none"))))
+
+(deftest objective-parameters-rejects-an-incomplete-pair-before-rewriting
+  (dolist (parameters '((:objective) (:max-depth) (:max-depth 2 :loss)
+                        (:objective nil 17) (17 :anything :objective)))
+    (ok (handler-case (progn (objective-parameters parameters) nil)
+          (data-error () t))
+        (format nil "Incomplete plist ~S signals data-error" parameters))))
 
 (deftest objective-parameters-matches-the-spelling-the-backend-would-have-used
   ;; `parameter-name' is what turns a key into the string LightGBM reads, so a key that
