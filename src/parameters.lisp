@@ -2,7 +2,7 @@
 
 (uiop:define-package #:cl-gbdt/src/parameters
   (:use #:cl)
-  (:import-from #:alexandria #:circular-tree-p #:proper-list-p)
+  (:import-from #:alexandria #:proper-list-p)
   (:import-from #:cl-gbdt/src/conditions #:data-error)
   (:import-from #:cl-gbdt/src/config/missing-value #:%float-json)
   ;; src/all re-exports this package. Objective handling imports the two private
@@ -40,6 +40,35 @@ the keyword's dashes become underscores and its name is downcased."
                                  list)))))
       (plain-list-p value))))
 
+(defun parameter-print-cycle-p (value)
+  "Does printing VALUE need cycle labels beyond the caller's length and depth limits?"
+  ;; Length bounds the CDR chain, level bounds descent into elements. Neither alone
+  ;; bounds both. A dotted tail need not be a list and can itself contain a vector.
+  (let ((active (make-hash-table :test #'eq)))
+    (labels ((walk-list (head depth)
+               (let ((tails (make-hash-table :test #'eq)))
+                 (loop :for tail := head :then (cdr tail)
+                       :for i :from 0
+                       :unless (consp tail) :return (walk tail depth)
+                       :when (and *print-length* (>= i *print-length*)) :return nil
+                       :when (gethash tail tails) :return (null *print-length*)
+                       :do (setf (gethash tail tails) t)
+                       :thereis (walk (car tail) depth))))
+             (walk (node depth)
+               (when (and (or (consp node) (typep node '(vector t)))
+                          (or (null *print-level*) (< depth *print-level*)))
+                 (when (and (null *print-level*) (gethash node active))
+                   (return-from walk t))
+                 (setf (gethash node active) t)
+                 (prog1
+                     (if (consp node)
+                         (walk-list node (1+ depth))
+                         (loop :for i :below (min (length node) (or *print-length* (length node)))
+                               :thereis (walk (aref node i) (1+ depth))))
+                   (remhash node active)))))
+      (unless (and *print-level* *print-length*)
+        (walk value 0)))))
+
 (defun parameter-value (value)
   "Render VALUE for a native parameter. Strings pass through, symbols use their names,
 and booleans use \"true\" and \"false\". A float produces a bare numeric token and a ratio
@@ -56,20 +85,18 @@ is first coerced to double-float. Proper scalar lists use the complete Lisp disp
        (with-standard-io-syntax
          (%float-json (if (floatp value) value (coerce value 'double-float))))))
     ((or integer character) (with-standard-io-syntax (princ-to-string value)))
-    (cons
-     (cond ((scalar-parameter-list-p value)
-            (let ((circle *print-circle*))
-              (with-standard-io-syntax
-                (write-to-string value :escape nil :readably nil :circle circle))))
-           (t
-            ;; Preserve the caller's bounds for graphs and for nested user-defined printers.
-            (let ((*print-case* :upcase)
-                  (*print-base* 10)
-                  (*print-radix* nil)
-                  (*print-circle* (or *print-circle*
-                                      (and (null *print-length*) (null *print-level*)
-                                           (circular-tree-p value)))))
-              (princ-to-string value)))))
+    ((or cons vector)
+     (if (and (consp value) (scalar-parameter-list-p value))
+         (let ((circle *print-circle*)
+               (float-format *read-default-float-format*))
+           (with-standard-io-syntax
+             (let ((*read-default-float-format* float-format))
+               (write-to-string value :escape nil :readably nil :circle circle))))
+         (let ((*print-case* (if (consp value) :upcase *print-case*))
+               (*print-base* 10)
+               (*print-radix* nil)
+               (*print-circle* (or *print-circle* (parameter-print-cycle-p value))))
+           (princ-to-string value))))
     (t (let ((*print-base* 10) (*print-radix* nil))
          (princ-to-string value)))))
 
