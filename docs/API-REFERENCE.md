@@ -4019,12 +4019,15 @@ Signals `wrong-backend-reference', `released-handle-error' and `backend-not-open
 - **Exported from** `cl-gbdt`
 
 ```text
-Return PLIST as a list of (NAME . VALUE) string pairs, in order.
+Return PLIST as a list of (NAME . VALUE) string pairs in order.
 
-Nothing is validated or filtered: a backend-specific parameter passes through untouched,
-which is what `make-dataset' and `train' promise. Ratios are rendered through double-float.
-For magnitudes above most-positive-double-float the conversion depends on the floating-point
-traps in force. An odd PLIST signals `data-error' before any value is rendered.
+Each string, symbol or character key is downcased with hyphens changed to underscores.
+Strings pass through as values. Floats use native numeric tokens, including "Infinity",
+"-Infinity" and "NaN". Ratios are rendered through double-float. For magnitudes above
+most-positive-double-float the conversion depends on the floating-point traps in force.
+Proper lists of scalar values use the full Lisp display, such as "(AUC L2)" for (:auc :l2).
+Circular lists and objects with their own display retain the caller's printer limits.
+An odd PLIST signals `data-error' before any key or value is rendered.
 ```
 
 <a id="cl-gbdt-open-backend"></a>

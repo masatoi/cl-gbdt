@@ -14,9 +14,10 @@
                (cl-gbdt:normalize-parameters '(:objective "binary" :num-leaves 31))))))
 
 (deftest normalize-parameters-rejects-odd-length-plist
-  (testing "an odd-length plist signals data-error"
-    (ok (handler-case (progn (cl-gbdt:normalize-parameters '(:objective)) nil)
-          (cl-gbdt:data-error () t)))))
+  (testing "an odd-length plist signals data-error before checking keys or rendering values"
+    (dolist (plist '((:objective) (42) (42 :value :dangling)))
+      (ok (handler-case (progn (cl-gbdt:normalize-parameters plist) nil)
+            (cl-gbdt:data-error () t))))))
 
 ;;; I3: `parameter-value' used bare `princ-to-string', whose output depends on the
 ;;; caller's own printer bindings and on the value's exact Lisp type -- none of which
@@ -83,3 +84,103 @@
     (let ((*print-case* print-case))
       (ok (equal '(("metric" . "(AUC L2)"))
                  (cl-gbdt:normalize-parameters '(:metric (:auc :l2))))))))
+
+(deftest normalize-parameters-prints-native-ieee-tokens
+  (flet ((token (value) (cdar (cl-gbdt:normalize-parameters (list :value value)))))
+    (let* ((saved (sb-int:get-floating-point-modes))
+           (tokens
+             (unwind-protect
+                 (progn
+                   (sb-int:set-floating-point-modes :traps '(:invalid) :current-exceptions nil
+                                                    :accrued-exceptions nil)
+                   ;; Construct both NaN kinds from bits at run time, without arithmetic.
+                   (append (mapcar #'token
+                                   (list sb-ext:single-float-positive-infinity
+                                         sb-ext:single-float-negative-infinity
+                                         sb-ext:double-float-positive-infinity
+                                         sb-ext:double-float-negative-infinity))
+                           (loop :for bits :in '(#x7fc00001 #x7f800001)
+                                 :collect (token (sb-kernel:make-single-float bits)))
+                           (loop :for high :in '(#x7ff80000 #x7ff00000)
+                                 :collect (token (sb-kernel:make-double-float high 1)))))
+               (apply #'sb-int:set-floating-point-modes saved))))
+      (ok (equal '("Infinity" "-Infinity" "Infinity" "-Infinity" "NaN" "NaN" "NaN" "NaN")
+                 tokens)))))
+
+(deftest normalize-parameters-ignores-custom-float-pretty-printers
+  (let ((*print-pretty* t)
+        (*print-pprint-dispatch* (copy-pprint-dispatch)))
+    (set-pprint-dispatch 'float (lambda (stream value)
+                                  (declare (ignore value))
+                                  (write-string "approximate" stream))
+                         100)
+    (ok (equal '(("float" . "0.05") ("ratio" . "0.5"))
+               (cl-gbdt:normalize-parameters '(:float 0.05d0 :ratio 1/2))))))
+
+(deftest normalize-parameters-keeps-entire-compound-values
+  (let ((*print-length* 1)
+        (*print-level* 1)
+        (*print-lines* 1)
+        (*print-right-margin* 5)
+        (*print-pretty* t)
+        (*print-case* :downcase)
+        (metrics (list :auc :rmse)))
+    (dolist (example '((t "(#1=(AUC RMSE) #1# custom)") (nil "((AUC RMSE) (AUC RMSE) custom)")))
+      (destructuring-bind (*print-circle* expected) example
+        (ok (equal (list (cons "my__metric.2" expected))
+                   (cl-gbdt:normalize-parameters
+                    (list "My-_Metric.2" (list metrics metrics "custom")))))))))
+
+(deftest normalize-parameters-can-print-circular-values
+  (let ((*print-circle* t)
+        (cycle (list :auc)))
+    (setf (cdr cycle) cycle)
+    (ok (equal '(("metric" . "#1=(AUC . #1#)"))
+               (sb-ext:with-timeout 1
+                 (cl-gbdt:normalize-parameters (list :metric cycle)))))))
+
+(defstruct (bounded-display-token
+             (:print-object (lambda (token stream)
+                              (when (> (incf (bounded-display-token-visits token)) 4)
+                                (error "The bounded display repeated a cyclic value"))
+                              (write-string "metric" stream))))
+  (visits 0))
+
+(deftest normalize-parameters-retains-printer-bounds-for-cycles
+  (flet ((display (value length level)
+           (let ((*print-length* length) (*print-level* level)
+                 (*print-circle* nil) (*print-pretty* nil))
+             (handler-case (cdar (cl-gbdt:normalize-parameters (list :value value)))
+               (error () :unbounded)))))
+    (let ((cdr-cycle (list (make-bounded-display-token)))
+          (car-cycle (list (make-bounded-display-token) nil))
+          (vector-cycle (vector (make-bounded-display-token) nil)))
+      (setf (cdr cdr-cycle) cdr-cycle
+            (second car-cycle) car-cycle
+            (aref vector-cycle 1) vector-cycle)
+      ;; The token stops runaway printing before the old bug can exhaust memory.
+      (let ((results (list (display cdr-cycle 1 nil)
+                           (display car-cycle nil 1)
+                           (display vector-cycle nil 1)
+                           (display (list vector-cycle) nil 2)
+                           (display cdr-cycle nil nil))))
+        (ok (equal '("(metric ...)" "(metric #)" "#(metric #)" "(#(metric #))"
+                     "#1=(metric . #1#)")
+                   results))))))
+
+(deftest normalize-parameters-renders-in-range-ratios-with-inexact-and-underflow-trapped
+  (let* ((saved (sb-int:get-floating-point-modes))
+         (tiny (/ 1 (ash 1 1200)))
+         (plist (list :third 1/3 :tiny tiny :negative (- tiny) :float 0.05d0))
+         (result
+           (unwind-protect
+               (progn
+                 (sb-int:set-floating-point-modes
+                  :traps '(:inexact :underflow :overflow) :rounding-mode :nearest
+                  :current-exceptions nil :accrued-exceptions nil)
+                 (handler-case (cl-gbdt:normalize-parameters plist)
+                   (arithmetic-error (condition) (type-of condition))))
+             (apply #'sb-int:set-floating-point-modes saved))))
+    (ok (equal '(("third" . "0.3333333333333333") ("tiny" . "0.0") ("negative" . "-0.0")
+                 ("float" . "0.05"))
+               result))))

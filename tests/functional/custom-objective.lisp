@@ -376,6 +376,29 @@ this one is the suite's own `*prediction-tolerance*' restated rather than a new 
                    (ok (arrayp (cl-gbdt:predict booster matrix :kind :raw))))))
           (cl-gbdt:close-backend backend))))))
 
+(deftest train-rejects-incomplete-parameters-with-either-objective
+  (flet ((unexpected-objective (scores)
+           (declare (ignore scores))
+           (error "train called the objective with incomplete parameters")))
+    (dolist (name '(:lightgbm :xgboost))
+      (support:with-backend-library (name)
+        (cl-gbdt:with-backend (backend (cl-gbdt:open-backend name))
+          (multiple-value-bind (matrix labels*) (regression-fixture)
+            (cl-gbdt:with-dataset (dataset (make-labelled-dataset backend name matrix labels*))
+              (dolist (objective (if (cl-gbdt:backend-supports-p backend :custom-objective)
+                                     (list nil #'unexpected-objective)
+                                     '(nil)))
+                (dolist (parameters '((:objective) (:max-depth) (:max-depth 2 :loss)
+                                      (42 2 :loss)))
+                  (ok (handler-case
+                          (progn (cl-gbdt:free-booster
+                                  (cl-gbdt:train backend dataset :num-rounds 1
+                                                 :parameters parameters :objective objective))
+                                 nil)
+                        (cl-gbdt:data-error () t))
+                      (format nil "~A rejects ~S with a ~A objective"
+                              name parameters (if objective "custom" "built-in"))))))))))))
+
 ;;; The other way :OBJECTIVE can be wrong, and the one a caller is far likelier to reach: a
 ;;; value that is not a function at all. It is refused beside the capability, before any
 ;;; foreign call -- see either backend's `%check-custom-objective'. Left to the loop's own
